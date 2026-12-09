@@ -85,6 +85,12 @@ async def initialize_schema() -> None:
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS tester_video_allowances (
+        generation_id UUID PRIMARY KEY,
+        user_id UUID UNIQUE REFERENCES users(id) ON DELETE SET NULL,
+        estimated_usd NUMERIC NOT NULL CHECK (estimated_usd > 0)
+    );
+
     CREATE TABLE IF NOT EXISTS projects (
         id UUID PRIMARY KEY,
         user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

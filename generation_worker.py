@@ -229,7 +229,8 @@ async def _dispatch(generation: dict[str, Any]) -> None:
         await generation_store.transition_generation(
             owner, generation_id, "failed", error={"code": "provider_rejected_request"}
         )
-        await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
+        if Decimal(generation["credits_reserved"]) > 0:
+            await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
         return
 
     try:

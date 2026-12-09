@@ -67,6 +67,8 @@ async def create_reserved_generation(
     source_video_id: str | None = None,
     credit_limit: Decimal | None = None,
     ltx_available: bool = True,
+    use_test_allowance: bool = False,
+    tester_email: str | None = None,
     generate_audio: bool = True,
     tts_voice: str | None = None,
     connection=None,
@@ -147,6 +149,12 @@ async def create_reserved_generation(
         else:
             from ltx_contract import output_resolution
             output_resolution(quote['resolution'], aspect_ratio)
+    if use_test_allowance and (
+        generation_type != "text-to-video" or provider != "ltx" or quote["model"] != "ltx-2-5-fast"
+        or quote["resolution"] != "720p" or duration_seconds != 6 or source_asset
+        or image_url or audio_asset
+    ):
+        raise ValueError("The tester allowance covers one six-second 720p Text to Video generation.")
     normalized = {
         "type": generation_type,
         "prompt": prompt,
@@ -171,11 +179,17 @@ async def create_reserved_generation(
     # Preserve their fingerprint for safe replay; silence is a distinct request.
     if not generate_audio:
         normalized["generate_audio"] = False
+    if use_test_allowance:
+        normalized["test_allowance"] = True
     serialized, fingerprint = _canonical_request(normalized)
     generation_id = str(uuid.uuid4())
     outbox_id = str(uuid.uuid4())
     operation_key = f"reserve:{generation_id}"
     amount = Decimal(quote["recommended_credits"]).quantize(Decimal("0.01"))
+
+    if use_test_allowance:
+        amount = Decimal("0.00")
+        quote = {**quote, "recommended_credits": 0, "test_allowance": True}
 
     async with database.transaction_connection(connection) as conn:
         async with conn.transaction():
@@ -279,54 +293,58 @@ async def create_reserved_generation(
                 (generation_id, owner, project, provider, generation_type, serialized, amount),
             )
 
-            # Lock the wallet row and reserve credits in this same transaction.
-            await conn.execute(
-                "INSERT INTO wallets(user_id) VALUES (%s) ON CONFLICT(user_id) DO NOTHING",
-                (owner,),
-            )
-            wallet = await (await conn.execute(
-                "SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE",
-                (owner,),
-            )).fetchone()
-            available = Decimal(wallet["available_credits"])
-            reserved = Decimal(wallet["reserved_credits"])
-            if amount <= 0 or await paid_available(conn, owner, wallet) < amount:
-                raise InsufficientCredits("Insufficient paid credits. Purchase credits before generating.")
-            available -= amount
-            reserved += amount
-            await conn.execute(
-                """UPDATE wallets SET available_credits=%s,reserved_credits=%s,updated_at=NOW()
-                   WHERE user_id=%s""",
-                (available, reserved, owner),
-            )
-            await conn.execute(
-                """INSERT INTO wallet_reservations
-                   (user_id,generation_id,reserved_remaining,total_reserved)
-                   VALUES (%s,%s,%s,%s)""",
-                (owner, generation_id, amount, amount),
-            )
-            result = {
-                "available_credits": str(available),
-                "reserved_credits": str(reserved),
-                "operation_type": "reserve",
-                "amount": str(amount),
-                "generation_id": generation_id,
-            }
-            await conn.execute(
-                """INSERT INTO wallet_operations
-                   (id,user_id,operation_key,operation_type,amount,generation_id,result)
-                   VALUES (%s,%s,%s,'reserve',%s,%s,%s::jsonb)""",
-                (str(uuid.uuid4()), owner, operation_key, amount, generation_id, json.dumps(result)),
-            )
-            await conn.execute(
-                """INSERT INTO credit_ledger
-                   (id,user_id,generation_id,entry_type,amount,balance_after,metadata,operation_key)
-                   VALUES (%s,%s,%s,'reserve',%s,%s,%s::jsonb,%s)""",
-                (str(uuid.uuid4()), owner, generation_id, -amount, available,
-                 json.dumps({"operation_key": operation_key, "operation_type": "reserve",
-                             "amount": str(amount), "available_delta": str(-amount),
-                             "reserved_delta": str(amount)}), operation_key),
-            )
+            if use_test_allowance:
+                import tester_allowance
+                await tester_allowance.claim(conn, owner, tester_email, generation_id, tester_allowance.ESTIMATE)
+            else:
+                # Lock the wallet row and reserve credits in this same transaction.
+                await conn.execute(
+                    "INSERT INTO wallets(user_id) VALUES (%s) ON CONFLICT(user_id) DO NOTHING",
+                    (owner,),
+                )
+                wallet = await (await conn.execute(
+                    "SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE",
+                    (owner,),
+                )).fetchone()
+                available = Decimal(wallet["available_credits"])
+                reserved = Decimal(wallet["reserved_credits"])
+                if amount <= 0 or await paid_available(conn, owner, wallet) < amount:
+                    raise InsufficientCredits("Insufficient paid credits. Purchase credits before generating.")
+                available -= amount
+                reserved += amount
+                await conn.execute(
+                    """UPDATE wallets SET available_credits=%s,reserved_credits=%s,updated_at=NOW()
+                       WHERE user_id=%s""",
+                    (available, reserved, owner),
+                )
+                await conn.execute(
+                    """INSERT INTO wallet_reservations
+                       (user_id,generation_id,reserved_remaining,total_reserved)
+                       VALUES (%s,%s,%s,%s)""",
+                    (owner, generation_id, amount, amount),
+                )
+                result = {
+                    "available_credits": str(available),
+                    "reserved_credits": str(reserved),
+                    "operation_type": "reserve",
+                    "amount": str(amount),
+                    "generation_id": generation_id,
+                }
+                await conn.execute(
+                    """INSERT INTO wallet_operations
+                       (id,user_id,operation_key,operation_type,amount,generation_id,result)
+                       VALUES (%s,%s,%s,'reserve',%s,%s,%s::jsonb)""",
+                    (str(uuid.uuid4()), owner, operation_key, amount, generation_id, json.dumps(result)),
+                )
+                await conn.execute(
+                    """INSERT INTO credit_ledger
+                       (id,user_id,generation_id,entry_type,amount,balance_after,metadata,operation_key)
+                       VALUES (%s,%s,%s,'reserve',%s,%s,%s::jsonb,%s)""",
+                    (str(uuid.uuid4()), owner, generation_id, -amount, available,
+                     json.dumps({"operation_key": operation_key, "operation_type": "reserve",
+                                 "amount": str(amount), "available_delta": str(-amount),
+                                 "reserved_delta": str(amount)}), operation_key),
+                )
             await conn.execute(
                 """UPDATE generation_requests
                    SET generation_id=%s,state='accepted',response=%s::jsonb,updated_at=NOW()

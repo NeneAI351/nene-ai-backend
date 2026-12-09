@@ -856,6 +856,18 @@ class CreateGenerationRequest(BaseModel):
     source_audio_id: Optional[str] = None
     generate_audio: bool = Field(default=True, strict=True)
     credit_limit: Optional[Decimal] = Field(default=None, gt=0, max_digits=14, decimal_places=2, allow_inf_nan=False)
+    use_test_allowance: bool = Field(default=False, strict=True)
+
+
+@app.get("/api/tester-video-allowance")
+async def tester_video_allowance_status(request: Request):
+    import tester_allowance
+
+    owner = await get_authenticated_user_id(request)
+    if not database_configured() or not tester_allowance.settings()[0]:
+        return {"available": False}
+    async with database.transaction_connection() as conn:
+        return {"available": await tester_allowance.available(conn, owner, tester_allowance.signed_email(request))}
 
 
 @app.post("/api/generations", status_code=202)
@@ -894,6 +906,7 @@ async def create_generation_endpoint(
                 raise
             except Exception:
                 raise HTTPException(status_code=400, detail="Invalid source image URL.")
+    import tester_allowance
     try:
         result = await generation_service.create_reserved_generation(
             user_id,
@@ -911,6 +924,8 @@ async def create_generation_endpoint(
             source_audio_id=req.source_audio_id,
             generate_audio=req.generate_audio,
             credit_limit=req.credit_limit,
+            use_test_allowance=req.use_test_allowance,
+            tester_email=tester_allowance.signed_email(request) if req.use_test_allowance else None,
             ltx_available=bool(os.getenv('LTX_API_KEY', '').strip()) and
             os.getenv('NENE_LTX_VIDEO_ENABLED', 'true').strip().lower() == 'true',
         )
