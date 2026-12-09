@@ -241,7 +241,7 @@ async def manifest_for(owner):
 
 def owned_prefixes(owner,manifest):
     owner=str(uuid.UUID(owner))
-    return [f'source-images/{owner}/',f'source-speech/{owner}/']+[f'generations/{uuid.UUID(i)}/' for i in manifest.get('generation_ids',[])]
+    return [f'source-images/{owner}/',f'source-speech/{owner}/',f'source-videos/{owner}/']+[f'generations/{uuid.UUID(i)}/' for i in manifest.get('generation_ids',[])]
 
 def purge_private_prefixes(owner,manifest):
     client=media_storage._client();cfg=media_storage._storage_config()

@@ -143,6 +143,11 @@ async def initialize_schema() -> None:
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         deleted_at TIMESTAMPTZ
     );
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS duration_seconds NUMERIC;
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS edit_start_seconds NUMERIC;
+    ALTER TABLE media_assets DROP CONSTRAINT IF EXISTS media_assets_asset_type_check;
+    ALTER TABLE media_assets ADD CONSTRAINT media_assets_asset_type_check
+        CHECK (asset_type IN ('source_image','source_video'));
     CREATE INDEX IF NOT EXISTS idx_media_assets_owner_created
         ON media_assets(user_id, created_at DESC) WHERE deleted_at IS NULL;
 
