@@ -95,9 +95,19 @@ async def create_reserved_generation(
         raise ValueError("Prompt must contain between 1 and 12000 characters.")
     is_tts = generation_type == "text-to-speech"
     is_lip_sync = generation_type == "lip-sync"
-    if source_video_id and not is_lip_sync:
-        raise ValueError("Source video is only supported in lip-sync.")
-    if is_lip_sync:
+    is_video_edit = generation_type == "video-edit"
+    if source_video_id and not (is_lip_sync or is_video_edit):
+        raise ValueError("Source video requires a supported editing workflow.")
+    if is_video_edit:
+        import video_edits
+        if (provider != "runway" or model != video_edits.MODEL or resolution != "720p"
+                or source_image_id or source_audio_id or image_url or aspect_ratio or len(prompt) > 4000
+                or credit_limit is None):
+            raise ValueError("Invalid video edit settings.")
+        video_asset = _uuid(source_video_id, "source video identifier")
+        source_asset = audio_asset = None
+        quote = video_edits.quote(duration_seconds)
+    elif is_lip_sync:
         from lip_sync import MODEL, quote as lip_quote
         if provider != "magic-hour" or model != MODEL or resolution != "source" or source_image_id or image_url or aspect_ratio or not generate_audio:
             raise ValueError("Invalid lip-sync settings.")
@@ -135,7 +145,7 @@ async def create_reserved_generation(
 
     # These are the exact parameters to be used by the worker. Never quote one
     # resolution/duration and silently submit a different one.
-    if not (is_tts or is_lip_sync):
+    if not (is_tts or is_lip_sync or is_video_edit):
         quote = pricing_quote(provider, model, resolution, duration_seconds)
         if provider == 'magic-hour':
             from magic_hour_video import validate
@@ -159,7 +169,7 @@ async def create_reserved_generation(
     }
     if is_tts:
         normalized["tts_voice"] = tts_voice
-    if is_lip_sync:
+    if is_lip_sync or is_video_edit:
         normalized["source_video_id"] = video_asset
     if audio_asset:
         normalized["source_audio_id"] = audio_asset
@@ -225,6 +235,16 @@ async def create_reserved_generation(
             # request may never reserve more than the reviewed spending limit.
             if provider == 'ltx' and not ltx_available:
                 raise GenerationEngineUnavailable()
+            if is_video_edit:
+                if not video_edits.enabled():
+                    raise GenerationEngineUnavailable()
+                asset = await (await conn.execute(
+                    """SELECT duration_seconds FROM media_assets WHERE id=%s AND user_id=%s
+                       AND asset_type='source_video' AND deleted_at IS NULL FOR KEY SHARE""",
+                    (video_asset, owner),
+                )).fetchone()
+                if not asset or video_edits.quote(asset["duration_seconds"])["billed_seconds"] != duration_seconds:
+                    raise LookupError("Source video not found or changed.")
             if is_lip_sync:
                 from lip_sync import enabled as lip_enabled
                 if not lip_enabled():

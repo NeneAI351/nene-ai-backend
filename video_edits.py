@@ -1,0 +1,152 @@
+"""Authenticated source upload and submission for prompt-based video edits."""
+import asyncio
+import os
+import shutil
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+import account_privacy
+import database
+import generation_service
+import media_storage
+from auth import get_authenticated_user_id
+from rate_limits import enforce_rate_limit
+from video_edit_pricing import quote_video_edit
+from video_edit_provider import MODEL
+from video_edit_source import MAX_SOURCE_BYTES, inspect_source
+
+router = APIRouter(prefix="/api/video-edits")
+
+
+def quote(duration):
+    result = quote_video_edit(
+        duration=Decimal(duration), model=MODEL,
+        usd_to_ngn=Decimal(os.environ.get("NENE_VIDEO_EDIT_USD_TO_NGN", "1700")),
+        payment_fee=Decimal(os.environ.get("NENE_VIDEO_EDIT_PAYMENT_FEE", ".15")),
+    )
+    return {**result, "provider_usd": str(result["provider_usd"]),
+            "recommended_credits": result["credit_cost"], "resolution": "720p"}
+
+
+def enabled():
+    if not (database._pool and os.getenv("NENE_VIDEO_EDIT_ENABLED") == "true"
+            and os.getenv("RUNWAY_API_KEY", "").strip()
+            and os.getenv("NENE_VIDEO_EDIT_USD_TO_NGN")
+            and os.getenv("NENE_VIDEO_EDIT_PAYMENT_FEE")
+            and os.getenv("ALLOWED_MEDIA_HOSTS") and shutil.which("ffprobe")):
+        return False
+    try:
+        quote(5)
+    except (ValueError, ArithmeticError):
+        return False
+    return True
+
+
+def store_source(path, owner, asset_id, size):
+    key = f"source-videos/{UUID(owner)}/{asset_id}.mp4"
+    with path.open("rb") as body:
+        media_storage._client().put_object(
+            Bucket=media_storage._storage_config()["bucket"], Key=key, Body=body,
+            ContentLength=size, ContentType="video/mp4", CacheControl="private, no-store",
+        )
+    return key
+
+
+@router.get("/availability")
+async def availability(owner: str = Depends(get_authenticated_user_id)):
+    return {"available": enabled()}
+
+
+@router.post("/sources", status_code=201)
+async def source(request: Request, owner: str = Depends(get_authenticated_user_id)):
+    if not enabled():
+        raise HTTPException(503, "AI scene editing is temporarily unavailable.")
+    await enforce_rate_limit(request, bucket="video-edit-upload", limit=5, window_seconds=60)
+    await account_privacy.ensure_active_upload(owner)
+    asset_id = uuid4()
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "source.mp4"
+        size = 0
+        with path.open("wb") as file:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_SOURCE_BYTES:
+                    raise HTTPException(413, "Choose an MP4 up to 25 MB.")
+                file.write(chunk)
+        try:
+            duration = await asyncio.to_thread(inspect_source, path)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        estimate = quote(duration)
+        async with database.transaction_connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", ("account-lifecycle:" + owner,))
+                active = await (await conn.execute("SELECT status FROM users WHERE id=%s FOR SHARE", (owner,))).fetchone()
+                if not active or active["status"] != "active":
+                    raise HTTPException(403, "This account is not active.")
+                key = await asyncio.to_thread(store_source, path, owner, asset_id, size)
+                await conn.execute(
+                    """INSERT INTO media_assets (id,user_id,asset_type,object_key,content_type,size_bytes,duration_seconds)
+                       VALUES (%s,%s,'source_video',%s,'video/mp4',%s,%s)""",
+                    (asset_id, owner, key, size, duration),
+                )
+    return {"source_id": asset_id, "credits": estimate["credit_cost"], "billed_seconds": estimate["billed_seconds"]}
+
+
+class EditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_id: UUID
+    prompt: str = Field(min_length=1, max_length=4000)
+    billed_seconds: int = Field(ge=2, le=5, strict=True)
+    credit_limit: int = Field(ge=1, strict=True)
+
+
+@router.post("/generations", status_code=202)
+async def submit(body: EditRequest, request: Request, key: UUID = Header(alias="Idempotency-Key"),
+                 owner: str = Depends(get_authenticated_user_id)):
+    await enforce_rate_limit(request, bucket="video-edit-submit", limit=8, window_seconds=60)
+    try:
+        return await generation_service.create_reserved_generation(
+            owner, str(key), prompt=body.prompt, provider="runway", model=MODEL, resolution="720p",
+            duration_seconds=body.billed_seconds, generation_type="video-edit",
+            source_video_id=str(body.source_id), credit_limit=Decimal(body.credit_limit),
+        )
+    except generation_service.GenerationEngineUnavailable:
+        raise HTTPException(503, "AI scene editing is temporarily unavailable.") from None
+    except generation_service.InsufficientCredits as error:
+        raise HTTPException(402, str(error)) from None
+    except (generation_service.GenerationPriceChanged, generation_service.GenerationRequestConflict) as error:
+        raise HTTPException(409, str(error)) from None
+    except LookupError:
+        raise HTTPException(404, "Source video not found.") from None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+
+
+def sign_source(key: str, owner: str, asset_id: str) -> str:
+    expected = f"source-videos/{UUID(owner)}/{UUID(asset_id)}.mp4"
+    if key != expected:
+        raise ValueError("Invalid video source reference.")
+    return media_storage._client().generate_presigned_url(
+        "get_object",
+        Params={"Bucket": media_storage._storage_config()["bucket"], "Key": key},
+        ExpiresIn=600,
+    )
+
+
+@router.get("/generations")
+async def history(request: Request, owner: str = Depends(get_authenticated_user_id)):
+    await enforce_rate_limit(request, bucket="video-edit-history", limit=20, window_seconds=60)
+    if not database._pool:
+        return {"edits": []}
+    rows = await database.fetch_all(
+        """SELECT id::text, status, left(request->>'prompt',100) AS title
+           FROM generations WHERE user_id=%s AND generation_type='video-edit'
+           ORDER BY created_at DESC, id DESC LIMIT 50""", (owner,),
+    )
+    return {"edits": rows}

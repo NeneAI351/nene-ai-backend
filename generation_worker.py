@@ -103,6 +103,98 @@ async def _download_and_store_video(video_url: str, generation_id: str) -> dict[
                 logger.warning("Could not remove temporary video file for generation %s", generation_id)
 
 
+async def _dispatch_video_edit(generation: dict[str, Any]) -> None:
+    import video_edit_provider
+
+    generation_id = generation["id"]
+    owner = _owner_id(generation["user_id"])
+    request = generation["request"]
+    asset = await database.fetch_one(
+        """SELECT object_key FROM media_assets WHERE id=%s AND user_id=%s
+           AND asset_type='source_video' AND deleted_at IS NULL""",
+        (request["source_video_id"], owner),
+    )
+    api_key = os.getenv("RUNWAY_API_KEY", "").strip()
+    if not asset or not api_key:
+        await generation_store.transition_generation(
+            owner, generation_id, "failed", error={"code": "video_edit_unavailable"},
+        )
+        await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
+        return
+
+    from video_edits import sign_source
+    source = await asyncio.to_thread(sign_source, asset["object_key"], owner, request["source_video_id"])
+    await generation_store.begin_submission(owner, generation_id)
+    rejected = False
+    try:
+        async with httpx.AsyncClient(timeout=45, follow_redirects=False, trust_env=False) as client:
+            task = await video_edit_provider.submit(
+                client, api_key=api_key, signed_source_url=source, prompt=request["prompt"],
+            )
+    except httpx.HTTPStatusError as error:
+        rejected = error.response.status_code in {400, 401, 402, 403, 422, 429}
+    except (httpx.RequestError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    else:
+        await generation_store.attach_provider_job(owner, generation_id, "runway", str(task))
+        await generation_outbox.enqueue_generation_event(generation_id, "reconcile_generation", {})
+        return
+
+    if rejected:
+        await generation_store.transition_generation(
+            owner, generation_id, "failed", error={"code": "video_edit_rejected"},
+        )
+        await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
+        return
+    await generation_store.mark_submission_unknown(owner, generation_id)
+    await generation_outbox.enqueue_generation_event(generation_id, "reconcile_generation", {})
+
+
+async def _reconcile_video_edit(generation: dict[str, Any]) -> int:
+    import video_edit_provider
+
+    generation_id = generation["id"]
+    owner = _owner_id(generation["user_id"])
+    try:
+        async with httpx.AsyncClient(timeout=45, follow_redirects=False, trust_env=False) as client:
+            task = await video_edit_provider.get_task(
+                client, api_key=os.environ["RUNWAY_API_KEY"], task_id=generation["provider_job_id"],
+            )
+    except (httpx.HTTPError, ValueError):
+        return 30
+    status = task["status"]
+    if status in {"PENDING", "THROTTLED", "RUNNING"}:
+        if status == "RUNNING" and generation["status"] == "submitted":
+            await generation_store.transition_generation(owner, generation_id, "running")
+        return 15
+    if status in {"FAILED", "CANCELED", "CANCELLED"}:
+        await generation_store.transition_generation(
+            owner, generation_id, "failed", error={"code": "video_edit_failed"},
+        )
+        await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
+        return 0
+    if status != "SUCCEEDED":
+        return 30
+    output = task.get("output")
+    if not isinstance(output, list) or len(output) != 1 or not isinstance(output[0], str):
+        await generation_store.transition_generation(
+            owner, generation_id, "failed", error={"code": "video_edit_result_missing"},
+        )
+        await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
+        return 0
+    try:
+        stored = await _download_and_store_video(output[0], generation_id)
+    except ValueError:
+        await generation_store.transition_generation(
+            owner, generation_id, "failed", error={"code": "video_edit_result_invalid"},
+        )
+        await wallet_release(owner, Decimal(generation["credits_reserved"]), generation_id, "generation-failed")
+        return 0
+    await generation_store.transition_generation(owner, generation_id, "succeeded", result=stored)
+    await _settle_terminal(await _load_generation(generation_id) or generation)
+    return 0
+
+
 async def _dispatch(generation: dict[str, Any]) -> None:
     generation_id = generation["id"]
     owner = _owner_id(generation.get("user_id"))
@@ -121,8 +213,13 @@ async def _dispatch(generation: dict[str, Any]) -> None:
             await _settle_terminal(generation)
             return
         if status in {"submitted", "running", "submission_unknown"}:
+            if generation["provider"] == "runway":
+                await generation_outbox.enqueue_generation_event(generation_id, "reconcile_generation", {})
             return
         raise RuntimeError("generation_state_not_dispatchable")
+    if generation["provider"] == "runway" and generation["generation_type"] == "video-edit":
+        await _dispatch_video_edit(generation)
+        return
     if generation["provider"] == "magic-hour" and generation["generation_type"] == "text-to-speech":
         import speech_synthesis
         await speech_synthesis.dispatch(generation)
@@ -284,6 +381,8 @@ async def _reconcile(generation: dict[str, Any]) -> int:
             raise RuntimeError("missing_provider_job_requires_reconciliation")
         logger.error("Generation %s has ambiguous submission without provider job ID; not resubmitting.", generation_id)
         return 300
+    if generation["provider"] == "runway" and generation["generation_type"] == "video-edit":
+        return await _reconcile_video_edit(generation)
     if generation["provider"] == "magic-hour" and generation["generation_type"] == "text-to-speech":
         import speech_synthesis
         return await speech_synthesis.reconcile(generation)

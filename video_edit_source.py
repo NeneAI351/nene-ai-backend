@@ -1,0 +1,44 @@
+"""Inspect bounded MP4 inputs before calculating a video edit quote."""
+import json
+import subprocess
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+
+MAX_SOURCE_BYTES = 25 * 1024 * 1024
+
+
+def inspect_source(path: Path) -> Decimal:
+    """Return the media duration from the file, never from client metadata."""
+    if not 12 <= path.stat().st_size <= MAX_SOURCE_BYTES:
+        raise ValueError("Choose an MP4 video up to 25 MB.")
+    with path.open("rb") as source:
+        if source.read(8)[4:8] != b"ftyp":
+            raise ValueError("Choose an MP4 video.")
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+                "-show_entries", "stream=codec_type,avg_frame_rate,width,height:format=duration",
+                "-of", "json", str(path.resolve()),
+            ],
+            check=True, capture_output=True, timeout=10,
+        )
+        metadata = json.loads(probe.stdout)
+        videos = [stream for stream in metadata["streams"] if stream["codec_type"] == "video"]
+        if len(videos) != 1:
+            raise ValueError("A single video stream is required.")
+        video = videos[0]
+        duration = Decimal(metadata["format"]["duration"])
+        fps = Fraction(video["avg_frame_rate"])
+        dimensions = sorted((video["width"], video["height"]))
+    except FileNotFoundError as error:
+        raise RuntimeError("Video inspection is unavailable.") from error
+    except (subprocess.SubprocessError, KeyError, ValueError, ArithmeticError) as error:
+        raise ValueError("The MP4 could not be inspected.") from error
+
+    if not duration.is_finite() or not 2 <= duration <= 5:
+        raise ValueError("Choose a video between 2 and 5 seconds.")
+    if not 0 < fps <= 30 or dimensions[0] < 1 or dimensions[0] > 1080 or dimensions[1] > 1920:
+        raise ValueError("Choose a video up to 1080p and 30 frames per second.")
+    return duration
