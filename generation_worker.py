@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import socket
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -184,7 +185,21 @@ async def _reconcile_video_edit(generation: dict[str, Any]) -> int:
         return 0
     try:
         stored = await _download_and_store_video(output[0], generation_id)
-    except ValueError:
+        source_id = generation["request"]["source_video_id"]
+        source = await database.fetch_one(
+            """SELECT edit_start_seconds, duration_seconds FROM media_assets
+               WHERE id=%s AND user_id=%s AND asset_type='source_video' AND deleted_at IS NULL""",
+            (source_id, owner),
+        )
+        if not source:
+            raise ValueError("Video edit source missing.")
+        if source["edit_start_seconds"] is not None:
+            from video_edits import assemble_full_video
+            stored = await asyncio.to_thread(
+                assemble_full_video, owner, source_id, stored["object_key"], generation_id,
+                source["edit_start_seconds"], source["duration_seconds"],
+            )
+    except (ValueError, subprocess.SubprocessError):
         await generation_store.transition_generation(
             owner, generation_id, "failed", error={"code": "video_edit_result_invalid"},
         )

@@ -144,6 +144,7 @@ async def initialize_schema() -> None:
         deleted_at TIMESTAMPTZ
     );
     ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS duration_seconds NUMERIC;
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS edit_start_seconds NUMERIC;
     ALTER TABLE media_assets DROP CONSTRAINT IF EXISTS media_assets_asset_type_check;
     ALTER TABLE media_assets ADD CONSTRAINT media_assets_asset_type_check
         CHECK (asset_type IN ('source_image','source_video'));

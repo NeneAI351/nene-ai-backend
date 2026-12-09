@@ -56,6 +56,7 @@ async def test_terminal_edit_stores_before_capture_and_releases_on_failure(monke
     monkeypatch.setattr(provider, "get_task", AsyncMock(return_value={
         "status": status, "output": ["https://storage.example/result.mp4"],
     }))
+    monkeypatch.setattr(worker.database, "fetch_one", AsyncMock(return_value={"edit_start_seconds": None}))
     store = AsyncMock(return_value={"object_key": f"generations/{GENERATION}/video.mp4"})
     transition = AsyncMock()
     capture = AsyncMock()
