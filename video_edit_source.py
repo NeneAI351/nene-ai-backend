@@ -37,8 +37,8 @@ def inspect_source(path: Path) -> Decimal:
     except (subprocess.SubprocessError, KeyError, ValueError, ArithmeticError) as error:
         raise ValueError("The MP4 could not be inspected.") from error
 
-    if not duration.is_finite() or not 2 <= duration <= 120:
-        raise ValueError("Choose a video between 2 seconds and 2 minutes.")
+    if not duration.is_finite() or not 5 <= duration <= 120:
+        raise ValueError("Choose a video between 5 seconds and 2 minutes.")
     if not 0 < fps <= 30 or dimensions[0] < 1 or dimensions[0] > 1080 or dimensions[1] > 1920:
         raise ValueError("Choose a video up to 1080p and 30 frames per second.")
     return duration

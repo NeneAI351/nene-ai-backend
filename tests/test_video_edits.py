@@ -17,13 +17,13 @@ GEN = {
     "id": GENERATION, "user_id": OWNER, "status": "queued",
     "provider": "runway", "generation_type": "video-edit",
     "credits_reserved": "160", "credits_charged": "0",
-    "request": {"source_video_id": ASSET, "prompt": "Remove the bucket"},
+    "request": {"source_video_id": ASSET, "model": provider.MODEL, "prompt": "Remove the bucket"},
 }
 
 
 def test_price_covers_fractional_seconds():
     price = quote_video_edit(
-        duration=Decimal("4.1"), usd_to_ngn=Decimal(1700),
+        duration=Decimal("5"), usd_to_ngn=Decimal(1700),
         payment_fee=Decimal(".15"), model=provider.MODEL,
     )
     assert price["billed_seconds"] == 5
@@ -76,3 +76,12 @@ async def test_terminal_edit_stores_before_capture_and_releases_on_failure(monke
         transition.assert_awaited_once_with(OWNER, GENERATION, "succeeded", result=store.return_value)
         capture.assert_awaited_once()
         release.assert_not_awaited()
+
+
+def test_long_edit_uses_aleph_rate():
+    price = quote_video_edit(
+        duration=Decimal("29.1"), usd_to_ngn=Decimal(1700),
+        payment_fee=Decimal(".15"), model=provider.LONG_MODEL,
+    )
+    assert price["billed_seconds"] == 30
+    assert price["credit_cost"] == 3330

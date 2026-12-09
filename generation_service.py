@@ -100,13 +100,13 @@ async def create_reserved_generation(
         raise ValueError("Source video requires a supported editing workflow.")
     if is_video_edit:
         import video_edits
-        if (provider != "runway" or model != video_edits.MODEL or resolution != "720p"
+        quote = video_edits.quote(duration_seconds)
+        if (provider != "runway" or model != quote["model"] or resolution != quote["resolution"]
                 or source_image_id or source_audio_id or image_url or aspect_ratio or len(prompt) > 4000
                 or credit_limit is None):
             raise ValueError("Invalid video edit settings.")
         video_asset = _uuid(source_video_id, "source video identifier")
         source_asset = audio_asset = None
-        quote = video_edits.quote(duration_seconds)
     elif is_lip_sync:
         from lip_sync import MODEL, quote as lip_quote
         if provider != "magic-hour" or model != MODEL or resolution != "source" or source_image_id or image_url or aspect_ratio or not generate_audio:

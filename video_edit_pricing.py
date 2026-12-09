@@ -18,8 +18,8 @@ def quote_video_edit(
     The caller provides the effective settlement exchange rate and the highest
     applicable payment fee. Round duration up so fractional clips are covered.
     """
-    if not duration.is_finite() or not Decimal(2) <= duration <= Decimal(5):
-        raise ValueError("Video must be between 2 and 5 seconds.")
+    if not duration.is_finite() or not Decimal(5) <= duration <= (Decimal(5) if model == "gemini_omni_flash_1.2" else Decimal(30)):
+        raise ValueError("The selected duration is outside this model’s supported range.")
     if not usd_to_ngn.is_finite() or usd_to_ngn <= 0:
         raise ValueError("A positive settlement exchange rate is required.")
     if not payment_fee.is_finite() or not Decimal(0) <= payment_fee < Decimal(1):

@@ -130,7 +130,7 @@ async def _dispatch_video_edit(generation: dict[str, Any]) -> None:
     try:
         async with httpx.AsyncClient(timeout=45, follow_redirects=False, trust_env=False) as client:
             task = await video_edit_provider.submit(
-                client, api_key=api_key, signed_source_url=source, prompt=request["prompt"],
+                client, api_key=api_key, signed_source_url=source, prompt=request["prompt"], model=request["model"],
             )
     except httpx.HTTPStatusError as error:
         rejected = error.response.status_code in {400, 401, 402, 403, 422, 429}

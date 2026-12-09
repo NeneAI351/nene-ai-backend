@@ -18,20 +18,21 @@ import media_storage
 from auth import get_authenticated_user_id
 from rate_limits import enforce_rate_limit
 from video_edit_pricing import quote_video_edit
-from video_edit_provider import MODEL
+from video_edit_provider import LONG_MODEL, MODEL
 from video_edit_source import MAX_SOURCE_BYTES, cut_segment, inspect_source, merge_segment
 
 router = APIRouter(prefix="/api/video-edits")
 
 
 def quote(duration):
+    model = MODEL if duration <= 5 else LONG_MODEL
     result = quote_video_edit(
-        duration=Decimal(duration), model=MODEL,
+        duration=Decimal(duration), model=model,
         usd_to_ngn=Decimal(os.environ.get("NENE_VIDEO_EDIT_USD_TO_NGN", "1700")),
         payment_fee=Decimal(os.environ.get("NENE_VIDEO_EDIT_PAYMENT_FEE", ".15")),
     )
     return {**result, "provider_usd": str(result["provider_usd"]),
-            "recommended_credits": result["credit_cost"], "resolution": "720p"}
+            "recommended_credits": result["credit_cost"], "resolution": "720p" if model == MODEL else "source"}
 
 
 def enabled():
@@ -67,8 +68,8 @@ async def availability(owner: str = Depends(get_authenticated_user_id)):
 @router.post("/sources", status_code=201)
 async def source(
     request: Request, owner: str = Depends(get_authenticated_user_id),
-    start: Decimal = Query(Decimal(0), ge=0, le=118, decimal_places=2),
-    seconds: Decimal | None = Query(None, ge=2, le=5, decimal_places=2),
+    start: Decimal = Query(Decimal(0), ge=0, le=115, decimal_places=2),
+    seconds: Decimal | None = Query(None, ge=5, le=30, decimal_places=2),
 ):
     if not enabled():
         raise HTTPException(503, "AI scene editing is temporarily unavailable.")
@@ -89,8 +90,8 @@ async def source(
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         if seconds is None:
-            if start or duration > 5:
-                raise HTTPException(422, "Select a 2–5 second segment to edit.")
+            if start or duration > 30:
+                raise HTTPException(422, "Select a 5–30 second segment to edit.")
             seconds = duration
         if start + seconds > duration:
             raise HTTPException(422, "The selected segment extends beyond the end of the video.")
@@ -124,7 +125,7 @@ class EditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_id: UUID
     prompt: str = Field(min_length=1, max_length=4000)
-    billed_seconds: int = Field(ge=2, le=5, strict=True)
+    billed_seconds: int = Field(ge=5, le=30, strict=True)
     credit_limit: int = Field(ge=1, strict=True)
 
 
@@ -133,8 +134,9 @@ async def submit(body: EditRequest, request: Request, key: UUID = Header(alias="
                  owner: str = Depends(get_authenticated_user_id)):
     await enforce_rate_limit(request, bucket="video-edit-submit", limit=8, window_seconds=60)
     try:
+        estimate = quote(body.billed_seconds)
         return await generation_service.create_reserved_generation(
-            owner, str(key), prompt=body.prompt, provider="runway", model=MODEL, resolution="720p",
+            owner, str(key), prompt=body.prompt, provider="runway", model=estimate["model"], resolution=estimate["resolution"],
             duration_seconds=body.billed_seconds, generation_type="video-edit",
             source_video_id=str(body.source_id), credit_limit=Decimal(body.credit_limit),
         )
