@@ -13,7 +13,7 @@ from typing import Any
 
 import database
 import generation_outbox
-from paid_access import paid_available
+from paid_access import VIDEO_TYPES, paid_available, video_available
 from account_agreement_store import require_account_agreement
 from pricing import quote as pricing_quote
 
@@ -290,7 +290,8 @@ async def create_reserved_generation(
             )).fetchone()
             available = Decimal(wallet["available_credits"])
             reserved = Decimal(wallet["reserved_credits"])
-            if amount <= 0 or await paid_available(conn, owner, wallet) < amount:
+            balance_for_job = video_available if generation_type in VIDEO_TYPES else paid_available
+            if amount <= 0 or await balance_for_job(conn, owner, wallet) < amount:
                 raise InsufficientCredits("Insufficient paid credits. Purchase credits before generating.")
             available -= amount
             reserved += amount

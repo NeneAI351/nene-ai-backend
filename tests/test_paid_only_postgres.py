@@ -117,3 +117,30 @@ async def test_test_transaction_cannot_fulfil_live_order(paid_db):
         await payments._fulfill_verified_transaction({'reference':reference,'status':'success','domain':'test','id':123,'amount':100,'currency':'NGN'})
     assert error.value.status_code==400
     assert Decimal((await wallet_store.wallet_balance(user))['wallet']['available_credits'])==0
+
+@pytest.mark.asyncio
+async def test_closed_test_grant_is_video_only_and_release_restores_it(paid_db):
+    from wallet import get_paid_wallet
+    user = paid_db
+    key = 'closed-testing:2026-12:two-videos'
+    await fund_paid(user, '32')
+    await database.execute("""UPDATE wallets SET available_credits=available_credits+284,
+        lifetime_bonus=lifetime_bonus+284 WHERE user_id=%s""", (user,))
+    await database.execute("""INSERT INTO credit_ledger
+        (id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',284,316,%s)""", (str(uuid.uuid4()),user,key))
+    assert Decimal((await get_paid_wallet(user))['video_available_credits']) == 32
+    await database.execute("""INSERT INTO wallet_operations
+        (id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',284)""", (str(uuid.uuid4()),user,key))
+    assert Decimal((await get_paid_wallet(user))['video_available_credits']) == 316
+    amount = Decimal(str(generation_service.pricing_quote('ltx','ltx-2-5-fast','720p',6)['recommended_credits']))
+    assert amount <= 284
+    job = await generation_service.create_reserved_generation(user,'tester-video',**KWARGS)
+    balance = await get_paid_wallet(user)
+    assert Decimal(balance['paid_available_credits']) == 32
+    assert Decimal(balance['video_available_credits']) == 316-amount
+    await wallet_store.wallet_release(user,amount,job['generation_id'],'test-release')
+    balance = await get_paid_wallet(user)
+    assert Decimal(balance['paid_available_credits']) == 32
+    assert Decimal(balance['video_available_credits']) == 316

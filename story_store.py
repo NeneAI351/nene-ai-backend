@@ -282,7 +282,7 @@ async def generate_selected_scenes(user_id, story_id, selections):
             settings=lock.get('scene_settings',{})
             if not isinstance(settings,dict):raise ValueError('Saved scene settings are unavailable.')
             from pricing import quote
-            from paid_access import paid_available
+            from paid_access import video_available
             from generation_service import InsufficientCredits
             required=Decimal('0')
             for selected in selections:
@@ -296,7 +296,7 @@ async def generate_selected_scenes(user_id, story_id, selections):
                 required+=amount
             if required:
                 wallet=await (await conn.execute('SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE',(user_id,))).fetchone()
-                available=await paid_available(conn,user_id,wallet) if wallet else Decimal('0')
+                available=await video_available(conn,user_id,wallet) if wallet else Decimal('0')
                 if available<required:raise InsufficientCredits(f'You need {required-available} more paid credits for the selected scenes. Buy credits or select fewer scenes. No new scenes in this batch were started or charged.')
             for selected in sorted(selections,key=lambda s:s['scene_index']):
                 index=selected['scene_index']
