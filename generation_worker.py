@@ -457,6 +457,22 @@ async def consume_events(worker_id: str, stop: asyncio.Event) -> None:
             # reclaim. Do not resubmit or release reserved credits here.
             logger.error("Generation lease processing stopped (event=%s)",events[0]['id'])
 
+async def consume_story_assemblies(worker_id: str, stop: asyncio.Event) -> None:
+    import story_assembly_worker
+    while not stop.is_set():
+        try:
+            job = await story_assembly_worker._claim_job(worker_id)
+            if job:
+                await story_assembly_worker._process(job)
+                continue
+        except Exception:
+            logger.exception("Story assembly queue processing interrupted")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=2)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def run_worker() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -484,7 +500,12 @@ async def run_worker() -> None:
             await account_privacy.initialize_schema()
         worker_id = f"{socket.gethostname()}-{uuid.uuid4()}"
         logger.info("Generation worker started with id %s", worker_id)
-        await consume_events(worker_id, stop)
+        assembly = asyncio.create_task(consume_story_assemblies(worker_id, stop))
+        try:
+            await consume_events(worker_id, stop)
+        finally:
+            stop.set()
+            await assembly
     finally:
         for sig in registered:
             loop.remove_signal_handler(sig)
