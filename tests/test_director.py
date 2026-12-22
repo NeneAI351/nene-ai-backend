@@ -109,6 +109,7 @@ async def test_provider_contract_and_sanitized_failures(monkeypatch,enabled,mode
     else:
         with pytest.raises(HTTPException) as exc:await director.generate_plan(director.Brief(**BRIEF))
         assert exc.value.status_code in {422,502,504}
+        assert isinstance(exc.value,director.IncompletePlanningResponse) == (mode in {'incomplete','wrong_count'})
         assert 'unit-test-secret' not in str(exc.value.detail)
 
 def test_public_paid_rollout_requires_configuration_and_identity(monkeypatch, enabled):
