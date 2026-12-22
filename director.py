@@ -216,9 +216,10 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
             await planning_ledger(conn, user_id, row["id"], 'reserve', -amount, Decimal(wallet['available_credits'])-amount)
     try:
         plan = await generate_plan(brief)
-    except HTTPException:
+    except HTTPException as error:
+        # The provider response has no verified, request-level monetary charge.
         await settle_plan(user_id, row["id"], None)
-        raise
+        raise HTTPException(error.status_code, f"{error.detail} Planning charge: 0 credits. Your {amount:g} reserved credits were returned.") from None
     # Saving the plan and capturing credits commit together. If the process or
     # database fails after provider acceptance, the pending reservation is held
     # for reconciliation, never silently resubmitted or charged a second time.
