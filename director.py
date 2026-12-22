@@ -196,7 +196,7 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
             counts = await (await conn.execute("""SELECT count(*) AS total,
                 count(*) FILTER (WHERE user_id=%s) AS owned FROM director_plans
                 WHERE created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'""", (user_id,))).fetchone()
-            if counts["total"] >= 500 or counts["owned"] >= 3:
+            if counts["total"] >= 2000 or counts["owned"] >= 10:
                 raise HTTPException(429, "Today's AI planning limit has been reached.")
             await require_account_agreement(conn,user_id)
             amount = plan_price()
