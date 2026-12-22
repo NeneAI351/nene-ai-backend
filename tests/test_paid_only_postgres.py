@@ -81,7 +81,7 @@ async def test_unpaid_director_never_calls_model(paid_db,monkeypatch,funding):
     if funding=='bonus':await database.execute('UPDATE wallets SET available_credits=100,lifetime_bonus=100 WHERE user_id=%s',(user,))
     provider=AsyncMock(return_value=director.Plan(**PLAN))
     async with await plan_request(user,provider,monkeypatch) as c:
-        response=await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
+        response=await c.post('/api/director/plans?billing_policy=response-v1',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
     assert response.status_code==402
     provider.assert_not_awaited()
 
@@ -91,13 +91,13 @@ async def test_paid_director_charges_once_and_failure_restores_once(paid_db,monk
     provider=AsyncMock(return_value=director.Plan(**PLAN))
     key=str(uuid.uuid4())
     async with await plan_request(user,provider,monkeypatch) as c:
-        first=await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':key})
-        replay=await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':key})
+        first=await c.post('/api/director/plans?billing_policy=response-v1',json=BRIEF,headers={'Idempotency-Key':key})
+        replay=await c.post('/api/director/plans?billing_policy=response-v1',json=BRIEF,headers={'Idempotency-Key':key})
         assert first.status_code==replay.status_code==201
         assert first.json()==replay.json();assert provider.await_count==1
         await director.settle_plan(user,first.json()['id'],director.Plan(**PLAN))
         provider.side_effect=HTTPException(504,'Timed out')
-        failed=await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
+        failed=await c.post('/api/director/plans?billing_policy=response-v1',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
         assert failed.status_code==504
     snapshot=(await wallet_store.wallet_balance(user))['wallet']
     assert Decimal(snapshot['available_credits'])==90
