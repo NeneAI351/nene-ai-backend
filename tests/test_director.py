@@ -110,3 +110,10 @@ async def test_provider_contract_and_sanitized_failures(monkeypatch,enabled,mode
         with pytest.raises(HTTPException) as exc:await director.generate_plan(director.Brief(**BRIEF))
         assert exc.value.status_code in {422,502,504}
         assert 'unit-test-secret' not in str(exc.value.detail)
+
+def test_public_paid_rollout_requires_configuration_and_identity(monkeypatch, enabled):
+    monkeypatch.setenv('DIRECTOR_ALLOWED_USER_IDS', '*')
+    assert director.available_for(str(uuid.uuid4()))
+    assert not director.available_for('')
+    monkeypatch.delenv('DIRECTOR_PLAN_CREDITS')
+    assert not director.available_for(USER)
