@@ -117,3 +117,13 @@ def test_public_paid_rollout_requires_configuration_and_identity(monkeypatch, en
     assert not director.available_for('')
     monkeypatch.delenv('DIRECTOR_PLAN_CREDITS')
     assert not director.available_for(USER)
+
+@pytest.mark.anyio
+async def test_old_price_requires_new_confirmation(api, monkeypatch, enabled):
+    monkeypatch.setenv('DIRECTOR_PLAN_CREDITS','20')
+    api.dependency_overrides[director.get_authenticated_user_id]=lambda:USER
+    monkeypatch.setattr(director.database,'fetch_one',AsyncMock(return_value=None))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),base_url='http://test') as c:
+        response=await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
+    assert response.status_code==409
+    assert 'No credits were charged' in response.json()['detail']
