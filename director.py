@@ -170,7 +170,7 @@ async def generate_plan(brief: Brief) -> Plan:
         raise HTTPException(502, "The planning service returned an unusable response. No usable plan was delivered; reserved planning credits will be restored.") from None
 
 @router.post("/plans", status_code=201)
-async def create_plan(brief: Brief, request: Request,
+async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal = Decimal("10"),
                       idempotency_key: uuid.UUID = Header(alias="Idempotency-Key"),
                       user_id: str = Depends(get_authenticated_user_id)):
     if not available_for(user_id):
@@ -184,6 +184,9 @@ async def create_plan(brief: Brief, request: Request,
         if existing["status"] == "succeeded":
             return public_record(existing)
         raise HTTPException(409, "This planning request was already submitted. Check saved plans; it will not be submitted twice.")
+    # Older app versions displayed the original 10-credit price.
+    if reviewed_credits != plan_price():
+        raise HTTPException(409, "The plan price changed. Reopen AI Director to review the new price. No credits were charged.")
     await enforce_rate_limit(request,bucket="director-create",limit=3,window_seconds=3600)
     # Beta-only, account-level and global daily ceilings serialize across API
     # instances. Failed/uncertain attempts count too; no retry can bypass them.
@@ -193,7 +196,7 @@ async def create_plan(brief: Brief, request: Request,
             counts = await (await conn.execute("""SELECT count(*) AS total,
                 count(*) FILTER (WHERE user_id=%s) AS owned FROM director_plans
                 WHERE created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'""", (user_id,))).fetchone()
-            if counts["total"] >= 20 or counts["owned"] >= 3:
+            if counts["total"] >= 500 or counts["owned"] >= 3:
                 raise HTTPException(429, "Today's AI planning limit has been reached.")
             await require_account_agreement(conn,user_id)
             amount = plan_price()
