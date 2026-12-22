@@ -79,7 +79,7 @@ async def test_failures_count_toward_daily_account_cap(director_db,monkeypatch):
         key=str(uuid.uuid4())
         assert (await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':key})).status_code==504
         assert (await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':key})).status_code==409
-        for _ in range(2):
+        for _ in range(9):
             assert (await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})).status_code==504
         assert (await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})).status_code==429
-    assert provider.await_count==3
+    assert provider.await_count==10
