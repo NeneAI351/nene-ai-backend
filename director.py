@@ -84,7 +84,8 @@ def available_for(user_id: str) -> bool:
     allowed = {x.strip() for x in os.getenv("DIRECTOR_ALLOWED_USER_IDS", "").split(",") if x.strip()}
     return (os.getenv("DIRECTOR_PLANNING_ENABLED", "false").lower() == "true"
             and bool(os.getenv("OPENAI_API_KEY", "").strip())
-            and user_id in allowed and plan_price() is not None)
+            and bool(user_id) and ('*' in allowed or user_id in allowed)
+            and plan_price() is not None)
 
 
 def public_record(row: dict) -> dict:
