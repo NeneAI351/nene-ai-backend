@@ -127,6 +127,11 @@ def response_schema():
     clean(schema)
     return schema
 
+class IncompletePlanningResponse(HTTPException):
+    def __init__(self):
+        super().__init__(502, "The planning response was incomplete. No complete plan was saved.")
+
+
 async def generate_plan(brief: Brief) -> Plan:
     payload = {
         "model": "gpt-5.4-mini-2026-03-17", "store": False,
@@ -152,16 +157,23 @@ async def generate_plan(brief: Brief) -> Plan:
         if response.status_code != 200:
             raise HTTPException(502, "The planning service could not complete this request. No usable plan was delivered; reserved planning credits will be restored.")
         data = response.json()
-        if data.get("status") != "completed":
-            raise HTTPException(502, "The planning response was incomplete. No plan was saved.")
+        if isinstance(data, dict) and data.get("status") == "incomplete":
+            raise IncompletePlanningResponse()
+        if not isinstance(data, dict) or data.get("status") != "completed":
+            raise HTTPException(502, "No planning response was received.")
         parts = [p for item in data.get("output", []) if item.get("type") == "message"
                  for p in item.get("content", [])]
         if any(p.get("type") == "refusal" for p in parts):
             raise HTTPException(422, "This idea could not be planned. Please revise it.")
         text = "".join(p.get("text", "") for p in parts if p.get("type") == "output_text")
-        plan = Plan.model_validate_json(text)
+        if not text.strip():
+            raise HTTPException(502, "No planning text was returned.")
+        try:
+            plan = Plan.model_validate_json(text)
+        except ValidationError:
+            raise IncompletePlanningResponse() from None
         if len(plan.scenes) != brief.scene_count:
-            raise ValueError("Wrong scene count")
+            raise IncompletePlanningResponse()
         return plan
     except httpx.TimeoutException:
         raise HTTPException(504, "Planning timed out. It will not retry automatically; check saved plans before trying a new request.") from None
@@ -171,22 +183,27 @@ async def generate_plan(brief: Brief) -> Plan:
 
 @router.post("/plans", status_code=201)
 async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal = Decimal("10"),
+                      billing_policy: str = "",
                       idempotency_key: uuid.UUID = Header(alias="Idempotency-Key"),
                       user_id: str = Depends(get_authenticated_user_id)):
     if not available_for(user_id):
         raise HTTPException(503, "AI Director is not enabled for this account yet. No credits were charged.")
     digest = hashlib.sha256(brief.model_dump_json().encode()).hexdigest()
     existing = await database.fetch_one(
-        "SELECT id::text,status,brief,plan,request_hash FROM director_plans WHERE user_id=%s AND request_key=%s", (user_id,str(idempotency_key)))
+        "SELECT id::text,status,brief,plan,request_hash,billing_state,credit_cost FROM director_plans WHERE user_id=%s AND request_key=%s", (user_id,str(idempotency_key)))
     if existing:
         if existing["request_hash"] != digest:
             raise HTTPException(409, "This request key belongs to a different idea.")
         if existing["status"] == "succeeded":
             return public_record(existing)
+        if existing.get("status") == "failed" and existing.get("billing_state") == "captured":
+            raise HTTPException(409, f"Incomplete planning response. The original charge was {existing['credit_cost']:g} credits. No additional charge.")
         raise HTTPException(409, "This planning request was already submitted. Check saved plans; it will not be submitted twice.")
     # Older app versions displayed the original 10-credit price.
     if reviewed_credits != plan_price():
         raise HTTPException(409, "The plan price changed. Reopen AI Director to review the new price. No credits were charged.")
+    if billing_policy != "response-v1":
+        raise HTTPException(409, "Refresh AI Director to review the processing charge. No credits were charged.")
     await enforce_rate_limit(request,bucket="director-create",limit=3,window_seconds=3600)
     # Beta-only, account-level and global daily ceilings serialize across API
     # instances. Failed/uncertain attempts count too; no retry can bypass them.
@@ -216,8 +233,10 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
             await planning_ledger(conn, user_id, row["id"], 'reserve', -amount, Decimal(wallet['available_credits'])-amount)
     try:
         plan = await generate_plan(brief)
+    except IncompletePlanningResponse as error:
+        await settle_plan(user_id, row["id"], None, incomplete_response=True)
+        raise HTTPException(error.status_code, f"{error.detail} Processing charge: {amount:g} credits.") from None
     except HTTPException as error:
-        # The provider response has no verified, request-level monetary charge.
         await settle_plan(user_id, row["id"], None)
         raise HTTPException(error.status_code, f"{error.detail} Planning charge: 0 credits. Your {amount:g} reserved credits were returned.") from None
     # Saving the plan and capturing credits commit together. If the process or
@@ -234,7 +253,7 @@ async def planning_ledger(conn, user_id, plan_id, kind, amount, balance):
         (str(uuid.uuid4()),user_id,kind,amount,balance,
          json.dumps({"plan_id":plan_id,"operation_type":kind}), f"director:{plan_id}:{kind}"))
 
-async def settle_plan(user_id: str, plan_id: str, plan: Plan | None):
+async def settle_plan(user_id: str, plan_id: str, plan: Plan | None, *, incomplete_response: bool = False):
     async with database._pool.connection() as conn:
         async with conn.transaction():
             row = await (await conn.execute("SELECT credit_cost,billing_state FROM director_plans WHERE id=%s AND user_id=%s FOR UPDATE", (plan_id,user_id))).fetchone()
@@ -244,10 +263,10 @@ async def settle_plan(user_id: str, plan_id: str, plan: Plan | None):
             amount = Decimal(row['credit_cost'])
             if Decimal(wallet['reserved_credits']) < amount:
                 raise RuntimeError('Planning reservation requires reconciliation.')
-            if plan is not None:
+            if plan is not None or incomplete_response:
                 await conn.execute("UPDATE wallets SET reserved_credits=reserved_credits-%s,lifetime_consumed=lifetime_consumed+%s,updated_at=NOW() WHERE user_id=%s", (amount,amount,user_id))
                 await planning_ledger(conn,user_id,plan_id,'capture',-amount,wallet['available_credits'])
-                await conn.execute("UPDATE director_plans SET status='succeeded',plan=%s::jsonb,billing_state='captured' WHERE id=%s AND user_id=%s", (plan.model_dump_json(),plan_id,user_id))
+                await conn.execute("UPDATE director_plans SET status=%s,plan=%s::jsonb,billing_state='captured' WHERE id=%s AND user_id=%s", ("failed" if incomplete_response else "succeeded",plan.model_dump_json() if plan else None,plan_id,user_id))
             else:
                 await conn.execute("UPDATE wallets SET reserved_credits=reserved_credits-%s,available_credits=available_credits+%s,updated_at=NOW() WHERE user_id=%s", (amount,amount,user_id))
                 await planning_ledger(conn,user_id,plan_id,'release',amount,Decimal(wallet['available_credits'])+amount)
