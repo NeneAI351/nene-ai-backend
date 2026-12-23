@@ -23,7 +23,8 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
         JOIN (VALUES
             ('e84caaef-b47d-4f45-ab3a-03077a60807e'::uuid,400),
             ('e5d86cfa-b832-45d5-8896-99efaa7ae708'::uuid,500),
-            ('b17d2c84-8988-4dcc-9ffa-312ad7977814'::uuid,600)
+            ('b17d2c84-8988-4dcc-9ffa-312ad7977814'::uuid,600),
+            ('b55956b9-ba1f-41bf-aff5-57da513661f5'::uuid,500)
         ) approved(id,amount) ON approved.id=l.id AND approved.amount=l.amount
         WHERE l.user_id=%s AND l.entry_type='bonus'
     ), periods AS (
