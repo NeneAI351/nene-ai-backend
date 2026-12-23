@@ -14,7 +14,7 @@ from functools import lru_cache
 
 from fastapi import HTTPException, Request
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import ConnectionError as RedisConnectionError, RedisError, TimeoutError as RedisTimeoutError
 
 logger = logging.getLogger("nene-ai.security")
 
@@ -98,9 +98,16 @@ async def enforce_rate_limit(
     fingerprint = _client_fingerprint(request)
     key = f"nene:rl:v1:{bucket}:{fingerprint}"
     try:
-        result = await _redis_client(redis_url).eval(
-            _RATE_LIMIT_SCRIPT, 1, key, str(window_seconds)
-        )
+        client = _redis_client(redis_url)
+        args = (_RATE_LIMIT_SCRIPT, 1, key, str(window_seconds))
+        try:
+            result = await client.eval(*args)
+        except (RedisConnectionError, RedisTimeoutError):
+            if bucket != "generation-media-url":
+                raise
+            # Redis disconnects the failed socket. Repeat only the limiter check.
+            # A lost reply may count twice, so the limit remains conservative.
+            result = await client.eval(*args)
         count, ttl = int(result[0]), max(1, int(result[1]))
     except RedisError:
         logger.exception("Shared rate-limit service unavailable for bucket=%s", bucket)
