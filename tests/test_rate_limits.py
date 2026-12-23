@@ -97,3 +97,33 @@ async def test_client_ip_is_hmac_fingerprinted(monkeypatch):
     await rate_limits.enforce_rate_limit(
         make_request(), bucket="generate", limit=5, window_seconds=60
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome,expected", [([1, 60], 200), ([6, 42], 429), (None, 503)])
+async def test_playback_check_after_connection_loss(monkeypatch, outcome, expected):
+    from redis.exceptions import ConnectionError
+
+    monkeypatch.setenv("NENE_ENV", "production")
+    monkeypatch.setenv("REDIS_URL", "rediss://localhost:6379/0")
+    monkeypatch.setenv("RATE_LIMIT_HMAC_SECRET", "test-only-secret-that-is-at-least-32-bytes-long")
+    attempts = []
+
+    class InterruptedRedis:
+        async def eval(self, *args):
+            attempts.append(args)
+            if len(attempts) == 1 or outcome is None:
+                raise ConnectionError("Connection closed by server")
+            return outcome
+
+    monkeypatch.setattr(rate_limits, "_redis_client", lambda url: InterruptedRedis())
+    try:
+        await rate_limits.enforce_rate_limit(
+            make_request(), bucket="generation-media-url", limit=5, window_seconds=60
+        )
+        status = 200
+    except HTTPException as error:
+        status = error.status_code
+    assert status == expected
+    assert len(attempts) == 2
+    assert attempts[0] == attempts[1]
