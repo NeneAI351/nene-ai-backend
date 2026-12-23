@@ -10,7 +10,7 @@ import os
 import uuid
 from typing import Literal
 from decimal import Decimal, InvalidOperation
-from paid_access import paid_available
+from paid_access import paid_available, video_available
 from account_agreement_store import require_account_agreement
 
 import httpx
@@ -21,6 +21,9 @@ from auth import get_authenticated_user_id
 from rate_limits import enforce_rate_limit
 
 router = APIRouter(prefix="/api/director", tags=["director"])
+
+# Only this closed-test account can spend its approved video grants on planning.
+DIRECTOR_TEST_CREDIT_ACCOUNT = "99744e93-6ef2-44a5-8e87-8f9f1f9ab532"
 
 class Brief(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -221,7 +224,8 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
                 raise HTTPException(503, "Paid planning pricing is not configured.")
             await conn.execute("INSERT INTO wallets(user_id) VALUES (%s) ON CONFLICT(user_id) DO NOTHING", (user_id,))
             wallet = await (await conn.execute("SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE", (user_id,))).fetchone()
-            if await paid_available(conn, user_id, wallet) < amount:
+            balance_for_plan = video_available if str(user_id) == DIRECTOR_TEST_CREDIT_ACCOUNT else paid_available
+            if await balance_for_plan(conn, user_id, wallet) < amount:
                 raise HTTPException(402, "Insufficient paid credits. Purchase credits before creating a plan.")
             row = await (await conn.execute("""INSERT INTO director_plans
                 (id,user_id,request_key,request_hash,brief,status,credit_cost,billing_state) VALUES (%s,%s,%s,%s,%s::jsonb,'pending',%s,'reserved')
