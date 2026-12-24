@@ -4,6 +4,10 @@ from decimal import Decimal
 VIDEO_TYPES = ("text-to-video", "image-to-video", "audio-to-video")
 
 
+VOICE_TEST_ACCOUNT = "99744e93-6ef2-44a5-8e87-8f9f1f9ab532"
+VOICE_TEST_TYPES = ("text-to-speech", "lip-sync")
+
+
 async def spendable_balances(conn, user_id: str, wallet: dict):
     rows = await (await conn.execute("""WITH purchases AS (
         SELECT COALESCE(SUM(l.amount),0) AS purchased FROM credit_ledger l
@@ -24,7 +28,8 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
             ('e84caaef-b47d-4f45-ab3a-03077a60807e'::uuid,400),
             ('e5d86cfa-b832-45d5-8896-99efaa7ae708'::uuid,500),
             ('b17d2c84-8988-4dcc-9ffa-312ad7977814'::uuid,600),
-            ('b55956b9-ba1f-41bf-aff5-57da513661f5'::uuid,500)
+            ('b55956b9-ba1f-41bf-aff5-57da513661f5'::uuid,500),
+            ('45dab05c-16b7-44d6-a4b5-462fb713c755'::uuid,500)
         ) approved(id,amount) ON approved.id=l.id AND approved.amount=l.amount
         WHERE l.user_id=%s AND l.entry_type='bonus'
     ), periods AS (
@@ -41,7 +46,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND g.generation_type=ANY(%s)
         ),0) AS video_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, list(VIDEO_TYPES)))).fetchall()
+        (user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
