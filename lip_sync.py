@@ -70,7 +70,7 @@ async def options(request: Request, owner: str = Depends(get_authenticated_user_
     if not enabled():
         return {"available": False}
     videos = await database.fetch_all(
-        """SELECT id::text, left(request->>'prompt',100) AS title, request->'duration' AS duration
+        """SELECT id::text, left(request->>'prompt',100) AS title, request->'duration' AS duration, request->>'resolution' AS resolution
            FROM generations WHERE user_id=%s AND status='succeeded' AND result->>'object_key' IS NOT NULL
              AND generation_type IN ('text-to-video','image-to-video','audio-to-video','lip-sync')
            ORDER BY updated_at DESC, id DESC LIMIT 50""", (owner,))
