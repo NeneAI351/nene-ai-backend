@@ -943,12 +943,25 @@ async def list_completed_videos(request: Request):
     rows = await database.fetch_all(
         """SELECT id::text, generation_type, LEFT(request->>'prompt', 100) AS title
            FROM generations
-           WHERE user_id=%s AND status='succeeded'
+           WHERE user_id=%s AND status='succeeded' AND (result->>'removed_from_library') IS DISTINCT FROM 'true'
              AND generation_type IN ('text-to-video','image-to-video','audio-to-video','lip-sync')
            ORDER BY updated_at DESC, id DESC LIMIT 50""",
         (owner,),
     )
     return JSONResponse({"videos": rows}, headers={"Cache-Control": "private, no-store"})
+
+
+@app.delete("/api/generations/{generation_id}")
+async def remove_finished_video(generation_id: uuid.UUID, request: Request):
+    owner = await get_authenticated_user_id(request)
+    row = await database.fetch_one(
+        """UPDATE generations SET result=COALESCE(result,'{}'::jsonb) || '{"removed_from_library":true}'::jsonb
+           WHERE id=%s AND user_id=%s AND status='succeeded' RETURNING id""",
+        (str(generation_id), owner),
+    )
+    if not row:
+        raise HTTPException(404, "Finished video not found.")
+    return {"removed": True}
 
 
 @app.get("/api/generations/{generation_id}")
@@ -977,6 +990,7 @@ async def get_generation(generation_id: str, request: Request):
             "project_id": row.get("project_id"),
             "type": row["generation_type"],
             "status": row["status"],
+            **({"removed_from_library": True} if row.get("removed_from_library") == "true" else {}),
             "credits_reserved": str(row.get("credits_reserved", "0.00")),
             "credits_charged": str(row.get("credits_charged", "0.00")),
             "error": row.get("error"),

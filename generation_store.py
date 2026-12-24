@@ -225,7 +225,7 @@ async def get_owned_generation(user_id: str, generation_id: str) -> dict[str, An
     row = await database.fetch_one(
         """SELECT id::text, project_id::text, provider, provider_job_id,
                   generation_type, status, error, credits_reserved, credits_charged,
-                  created_at, updated_at, completed_at
+                  created_at, updated_at, completed_at, result->>'removed_from_library' AS removed_from_library
            FROM generations WHERE id=%s AND user_id=%s""",
         (parsed_id, owner_uuid),
     )
