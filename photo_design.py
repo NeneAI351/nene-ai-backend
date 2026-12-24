@@ -191,6 +191,23 @@ async def save(edit_id: uuid.UUID, owner: str = Depends(get_authenticated_user_i
     return {"saved": True}
 
 
+@router.delete("/edits/{edit_id}")
+async def delete_edit(edit_id: uuid.UUID, owner: str = Depends(get_authenticated_user_id)):
+    async with database._pool.connection() as conn:
+        async with conn.transaction():
+            row = await (await conn.execute(
+                """SELECT source_key,result_key FROM photo_design_quotes
+                   WHERE id=%s AND user_id=%s AND result_key IS NOT NULL FOR UPDATE""",
+                (str(edit_id), owner),
+            )).fetchone()
+            if not row:
+                raise HTTPException(404, "Photo edit not found.")
+            for key in (row["source_key"], row["result_key"]):
+                await run_in_threadpool(delete_source_image, key)
+            await conn.execute("DELETE FROM photo_design_quotes WHERE id=%s AND user_id=%s", (str(edit_id), owner))
+    return {"removed": True}
+
+
 @router.get("/edits")
 async def saved_edits(owner: str = Depends(get_authenticated_user_id), offset: Annotated[int, Query(ge=0)] = 0):
     rows = await database.fetch_all(

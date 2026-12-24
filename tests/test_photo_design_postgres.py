@@ -58,3 +58,14 @@ async def test_outfit_edit_failure_and_concurrent_replay(monkeypatch):
     assert [row["amount"] for row in charges] == [-10]
     assert (await photo.save(quote, owner))["saved"]
     assert (await photo.saved_edits(owner))["edits"] == [first]
+
+    deleted = []
+    monkeypatch.setattr(photo, "delete_source_image", deleted.append)
+    with pytest.raises(HTTPException) as denied:
+        await photo.delete_edit(quote, str(uuid.uuid4()))
+    assert denied.value.status_code == 404
+    assert deleted == []
+    assert (await photo.delete_edit(quote, owner))["removed"]
+    assert deleted == ["source", "result"]
+    assert (await photo.saved_edits(owner))["edits"] == []
+    assert (await database.fetch_one(wallet_sql, (owner,)))["available_credits"] == 90
