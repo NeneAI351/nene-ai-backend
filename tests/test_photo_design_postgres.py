@@ -25,7 +25,7 @@ async def test_outfit_edit_failure_and_concurrent_replay(monkeypatch):
     await fund_paid(owner, "100")
     prompt = "Change the shirt to a navy blazer. Preserve the face and pose."
     await database.execute(
-        "INSERT INTO photo_design_quotes(id,user_id,source_key,prompt,credit_cost) VALUES (%s,%s,%s,%s,10)",
+        "INSERT INTO photo_design_quotes(id,user_id,source_key,prompt,credit_cost) VALUES (%s,%s,%s,%s,30)",
         (str(quote), owner, "source", prompt),
     )
     monkeypatch.setenv("NENE_ENV", "staging")
@@ -51,11 +51,11 @@ async def test_outfit_edit_failure_and_concurrent_replay(monkeypatch):
     assert provider.await_count == 2  # One failure and one successful provider request.
     assert provider.await_args.args[2] == prompt
     wallet = await database.fetch_one(wallet_sql, (owner,))
-    assert wallet["available_credits"] == 90 and wallet["lifetime_consumed"] == 10
+    assert wallet["available_credits"] == 70 and wallet["lifetime_consumed"] == 30
     charges = await database.fetch_all(
         "SELECT amount FROM credit_ledger WHERE user_id=%s AND entry_type='photo_design_charge'", (owner,),
     )
-    assert [row["amount"] for row in charges] == [-10]
+    assert [row["amount"] for row in charges] == [-30]
     assert (await photo.save(quote, owner))["saved"]
     assert (await photo.saved_edits(owner))["edits"] == [first]
 
@@ -68,4 +68,4 @@ async def test_outfit_edit_failure_and_concurrent_replay(monkeypatch):
     assert (await photo.delete_edit(quote, owner))["removed"]
     assert deleted == ["source", "result"]
     assert (await photo.saved_edits(owner))["edits"] == []
-    assert (await database.fetch_one(wallet_sql, (owner,)))["available_credits"] == 90
+    assert (await database.fetch_one(wallet_sql, (owner,)))["available_credits"] == 70
