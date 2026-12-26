@@ -1,6 +1,8 @@
 """Spendable balances, calculated while the caller holds the wallet lock."""
 from decimal import Decimal
 
+EDIT_PRICE = Decimal("30")
+
 VIDEO_TYPES = ("text-to-video", "image-to-video", "audio-to-video")
 
 
@@ -44,13 +46,19 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
             WHERE r.user_id=t.user_id AND g.created_at>=t.created_at
               AND (t.next_grant IS NULL OR g.created_at<t.next_grant)
               AND g.generation_type=ANY(%s)
-        ),0) AS video_usage
+        ),0) + COALESCE((
+            SELECT SUM(-l.amount) FROM credit_ledger l
+            WHERE l.user_id=t.user_id AND l.created_at>=t.created_at
+              AND (t.next_grant IS NULL OR l.created_at<t.next_grant)
+              AND l.entry_type IN ('editor_export_charge','photo_design_charge')
+              AND l.metadata->>'tester_eligible'='true' AND l.amount<0
+        ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
         (user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
-        used_for_video = min(granted, used_for_video + period['video_usage'])
+        used_for_video = min(granted, used_for_video + period['eligible_usage'])
     net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits']
     cap = wallet['available_credits']
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))

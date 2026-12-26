@@ -15,7 +15,7 @@ import database
 from auth import get_authenticated_user_id
 from media_storage import MAX_SOURCE_IMAGE_BYTES, delete_source_image, upload_source_image, validate_image_bytes
 from media_storage import create_signed_source_image_url, read_source_image
-from paid_access import paid_available
+from paid_access import EDIT_PRICE, video_available
 from account_agreement_store import require_account_agreement
 from photo_design_provider import PhotoEditError, edit_photo
 from rate_limits import enforce_rate_limit
@@ -53,7 +53,7 @@ def photo_edit_price():
     try:
         price = Decimal(os.getenv("NENE_PHOTO_EDIT_CREDITS", "0"))
         if price.is_finite() and 0 < price <= 10000 and price == price.quantize(Decimal("0.01")):
-            return price
+            return EDIT_PRICE
     except InvalidOperation:
         pass
     return None
@@ -119,7 +119,7 @@ async def charge_edit(conn, owner, quote_id, price, balance):
     )
     await conn.execute(
         """INSERT INTO credit_ledger (id,user_id,entry_type,amount,balance_after,metadata,operation_key)
-           VALUES (%s,%s,'photo_design_charge',%s,%s,'{}'::jsonb,%s)""",
+           VALUES (%s,%s,'photo_design_charge',%s,%s,'{"tester_eligible":true}'::jsonb,%s)""",
         (str(uuid.uuid4()), owner, -price, balance - price, operation),
     )
 
@@ -165,8 +165,8 @@ async def generate(body: EditRequest, request: Request, owner: str = Depends(get
                 """SELECT available_credits,reserved_credits,lifetime_consumed
                    FROM wallets WHERE user_id=%s FOR UPDATE""", (owner,),
             )).fetchone()
-            if not wallet or await paid_available(conn, owner, wallet) < price:
-                raise HTTPException(402, "You need more paid credits for this edit.")
+            if not wallet or await video_available(conn, owner, wallet) < price:
+                raise HTTPException(402, "You need more credits for this edit.")
             try:
                 source = await run_in_threadpool(read_source_image, row["source_key"])
                 async with httpx.AsyncClient() as client:
