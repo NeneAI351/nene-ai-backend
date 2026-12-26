@@ -30,7 +30,7 @@ async def test_unfunded_editor_is_local_and_new_export_can_be_disabled(monkeypat
     monkeypatch.setattr(editor.database,'_pool',object())
     monkeypatch.setenv('NENE_EDITOR_EXPORTS_ENABLED','false')
     response=await editor.availability()
-    assert response['available'] is False and response['credit_cost']=='10'
+    assert response['available'] is False and response['credit_cost']=='30'
     assert response['media_uploaded'] is False and response['editing_and_preview_free'] is True
 
 
