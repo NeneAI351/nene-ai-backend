@@ -17,11 +17,10 @@ from pydantic import BaseModel, ConfigDict, Field
 import database
 from auth import get_authenticated_user_id
 from account_agreement_store import require_account_agreement
-from paid_access import paid_available
+from paid_access import EDIT_PRICE as PRICE, video_available
 from rate_limits import enforce_rate_limit
 
 router = APIRouter(prefix='/api/editor', tags=['local-editor'])
-PRICE = Decimal('10')
 Digest = Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')]
 
 
@@ -52,9 +51,9 @@ def public_receipt(row, duplicate=True):
 
 @router.get('/availability')
 async def availability():
-    return {'available': enabled(), 'credit_cost': str(PRICE), 'paid_credits_required': True,
+    return {'available': enabled(), 'credit_cost': str(PRICE), 'paid_credits_required': False, 'tester_credits_accepted': True,
             'editing_and_preview_free': True, 'media_uploaded': False,
-            'message': 'Editing and preview are free. Confirm 10 paid credits only after your finished file is ready.'}
+            'message': 'Editing and preview are free. Confirm 30 credits only after your finished file is ready.'}
 
 
 @router.get('/exports/{project_digest}')
@@ -94,10 +93,10 @@ async def purchase_export(user_id, project_digest, request_key, credit_limit):
             if not enabled():
                 raise HTTPException(503, 'New export purchases are temporarily unavailable. Your local file is kept.')
             if not credit_limit.is_finite() or credit_limit < PRICE:
-                raise HTTPException(409, 'Review the current 10-credit export price before confirming.')
+                raise HTTPException(409, 'Review the current 30-credit export price before confirming.')
             await require_account_agreement(conn, user_id)
-            if await paid_available(conn, user_id, wallet) < PRICE:
-                raise HTTPException(402, 'You need 10 paid credits for this export. Your finished local file is kept.')
+            if await video_available(conn, user_id, wallet) < PRICE:
+                raise HTTPException(402, 'You need 30 credits for this export. Your finished local file is kept.')
             receipt_id = str(uuid.uuid4())
             balance = Decimal(wallet['available_credits']) - PRICE
             await conn.execute('UPDATE wallets SET available_credits=%s,lifetime_consumed=lifetime_consumed+%s,updated_at=NOW() WHERE user_id=%s', (balance, PRICE, user_id))
@@ -107,7 +106,7 @@ async def purchase_export(user_id, project_digest, request_key, credit_limit):
             result = {'receipt_id': receipt_id, 'project_digest': project_digest, 'credit_cost': str(PRICE)}
             await conn.execute('''INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,metadata,operation_key)
                 VALUES (%s,%s,'editor_export_charge',%s,%s,%s::jsonb,%s)''',
-                (str(uuid.uuid4()), user_id, -PRICE, balance, json.dumps(result), operation))
+                (str(uuid.uuid4()), user_id, -PRICE, balance, json.dumps(dict(result, tester_eligible=True)), operation))
             await conn.execute('''INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount,result)
                 VALUES (%s,%s,%s,'editor_export',%s,%s::jsonb)''',
                 (str(uuid.uuid4()), user_id, operation, PRICE, json.dumps(result)))
