@@ -86,7 +86,11 @@ async def test_complete_voice_is_stored_privately_previewed_and_charged_once(voi
     async with original_client(transport=httpx.ASGITransport(app=app),base_url='http://unit') as client:
         response=await client.get('/api/speech/generations/'+job)
         assert response.status_code==200 and response.json()['audio']['private'] is True and response.json()['audio']['can_animate'] is True
+        library=await client.get('/api/speech/generations')
+        assert library.status_code==200
+        assert any(track['id']==job and track['text']=='Welcome, NENE AI!' and 'url' not in track for track in library.json()['tracks'])
         app.dependency_overrides[speech.get_authenticated_user_id]=lambda:other
         forbidden=await client.get('/api/speech/generations/'+job)
         assert forbidden.status_code==404
+        assert (await client.get('/api/speech/generations')).json()['tracks']==[]
     assert len(signed)==1 and len(stored)==1
