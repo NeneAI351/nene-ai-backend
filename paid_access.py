@@ -20,9 +20,11 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
     ), tester AS (
         SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
-        WHERE l.user_id=%s AND l.operation_key='closed-testing:2026-12:two-videos'
+        WHERE l.user_id=%s
+          AND ((l.operation_key='closed-testing:2026-12:two-videos' AND l.amount=284)
+            OR (l.operation_key='closed-testing:2026-12-26:three-photo-edits' AND l.amount=90))
           AND o.operation_type='tester_bonus' AND l.entry_type='bonus'
-          AND l.amount=284 AND o.amount=l.amount
+          AND o.amount=l.amount
         UNION ALL
         -- Existing owner-approved video grants. Match immutable ledger IDs and amounts.
         SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l

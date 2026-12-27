@@ -144,3 +144,52 @@ async def test_closed_test_grant_is_video_only_and_release_restores_it(paid_db):
     balance = await get_paid_wallet(user)
     assert Decimal(balance['paid_available_credits']) == 32
     assert Decimal(balance['video_available_credits']) == 316
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('key,amount,operation_amount,eligible',[
+    ('closed-testing:2026-12-26:three-photo-edits',90,90,True),
+    ('unapproved:three-photo-edits',90,90,False),
+    ('closed-testing:2026-12-26:three-photo-edits',90,91,False),
+    ('closed-testing:2026-12-26:three-photo-edits',91,91,False),
+])
+async def test_dec26_three_photo_edits_grant(paid_db,monkeypatch,key,amount,operation_amount,eligible):
+    import photo_design as photo
+    from wallet import get_paid_wallet
+    user=paid_db
+    await photo.initialize_schema()
+    await wallet_store.ensure_wallet(user)
+    await database.execute("""UPDATE wallets SET available_credits=%s,lifetime_bonus=%s
+        WHERE user_id=%s""",(amount,amount,user))
+    await database.execute("""INSERT INTO credit_ledger
+        (id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',%s,%s,%s)""",(str(uuid.uuid4()),user,amount,amount,key))
+    await database.execute("""INSERT INTO wallet_operations
+        (id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',%s)""",(str(uuid.uuid4()),user,key,operation_amount))
+    balance=await get_paid_wallet(user)
+    assert Decimal(balance['paid_available_credits'])==0
+    assert Decimal(balance['video_available_credits'])==(90 if eligible else 0)
+    monkeypatch.setenv('NENE_ENV','staging')
+    monkeypatch.setenv('NENE_PHOTO_DESIGN_STAGING_QUOTES','true')
+    monkeypatch.setenv('NENE_PHOTO_EDIT_CREDITS','30')
+    monkeypatch.setattr(photo,'enforce_rate_limit',AsyncMock())
+    monkeypatch.setattr(photo,'read_source_image',lambda key:b'original')
+    monkeypatch.setattr(photo,'upload_source_image',lambda *args:{'object_key':'result'})
+    monkeypatch.setattr(photo,'create_signed_source_image_url',lambda key:'https://example.com/'+key)
+    provider=AsyncMock(return_value=b'edited')
+    monkeypatch.setattr(photo,'edit_photo',provider)
+    for i in range(4 if eligible else 1):
+        quote=uuid.uuid4()
+        await database.execute("""INSERT INTO photo_design_quotes
+            (id,user_id,source_key,prompt,credit_cost) VALUES (%s,%s,'fixture','Change shirt',30)""",(str(quote),user))
+        body=photo.EditRequest(quote_id=quote)
+        if eligible and i<3:
+            await photo.generate(body,None,user)
+            assert Decimal((await get_paid_wallet(user))['video_available_credits'])==90-30*(i+1)
+        else:
+            with pytest.raises(HTTPException) as error:
+                await photo.generate(body,None,user)
+            assert error.value.status_code==402
+    assert provider.await_count==(3 if eligible else 0)
+    assert Decimal((await get_paid_wallet(user))['paid_available_credits'])==0
