@@ -59,3 +59,13 @@ def test_audio_routing_uses_the_durable_adapter(monkeypatch):
     result=provider_routing.select_provider(generation_type="audio-to-video",duration_seconds=3)
     assert result["provider"]=="ltx" and result["generation_type"]=="audio-to-video"
     with pytest.raises(ValueError):provider_routing.select_provider(generation_type="audio-to-video",duration_seconds=11)
+
+@pytest.mark.parametrize('duration',[20,30])
+def test_long_video_routes_only_to_h3(duration,monkeypatch):
+    monkeypatch.setattr(provider_routing,'provider_status',lambda:[
+        {'id':'ltx','available':True,'generation_types':['text-to-video'],'label':'LTX'},
+        {'id':'magic-hour','available':True,'generation_types':['text-to-video'],'label':'Magic Hour'},
+    ])
+    assert provider_routing.select_provider(duration_seconds=duration,resolution='480p')['provider']=='magic-hour'
+    with pytest.raises(ValueError):
+        provider_routing.select_provider(mode='ltx',duration_seconds=duration)

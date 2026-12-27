@@ -114,8 +114,9 @@ def quote(provider: str, model: str, resolution: str, duration: float, margin: f
         margin = TARGET_GROSS_MARGIN if margin is None else float(margin)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("duration and margin must be finite numbers") from exc
-    if not math.isfinite(duration) or not 1 <= duration <= 20:
-        raise ValueError("duration must be between 1 and 20 seconds")
+    max_duration = 30 if provider == "magic-hour" and model == "minimax-h3" else 20
+    if not math.isfinite(duration) or not 1 <= duration <= max_duration:
+        raise ValueError(f"duration must be between 1 and {max_duration} seconds")
     if not math.isfinite(margin) or not 0 <= margin < 0.95:
         raise ValueError("margin must be finite and between 0 and 0.95")
     if not math.isfinite(NENE_CREDIT_USD) or NENE_CREDIT_USD <= 0:

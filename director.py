@@ -30,7 +30,7 @@ class Brief(BaseModel):
     idea: str = Field(min_length=10, max_length=6000)
     goal: Literal["Story film", "Business ad", "Educational video", "Social video"]
     scene_count: int = Field(ge=2, le=6, strict=True)
-    scene_seconds: Literal[6, 8, 10] = 6
+    scene_seconds: Literal[6, 8, 10, 20, 30] = 6
     aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
 
 class Scene(BaseModel):
@@ -96,7 +96,10 @@ def public_record(row: dict) -> dict:
 
 @router.get("/status")
 async def status(user_id: str = Depends(get_authenticated_user_id)):
+    from provider_routing import story_generation_profile, BASE_VIDEO_DURATIONS
+    profile = story_generation_profile()
     return {"available": available_for(user_id), "video_generation_included": False,
+            "scene_durations": profile["durations"] if profile else list(BASE_VIDEO_DURATIONS),
             "credit_cost": str(plan_price()) if plan_price() is not None else None,
             "paid_credits_required": True,
             "message": f"Each new production plan costs {plan_price()} paid credits. Video generation is charged separately." if available_for(user_id) else

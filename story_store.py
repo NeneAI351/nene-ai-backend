@@ -30,6 +30,8 @@ async def initialize_story_schema() -> None:
               updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )""")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_story_projects_owner_updated ON story_projects(user_id, updated_at DESC)")
+            await conn.execute("""CREATE INDEX IF NOT EXISTS idx_story_long_film_ready
+                ON story_projects(updated_at) WHERE status='generating' AND character_lock->>'auto_assemble'='true'""")
             await conn.execute("""
             CREATE TABLE IF NOT EXISTS story_scenes (
               id UUID PRIMARY KEY,
@@ -37,7 +39,7 @@ async def initialize_story_schema() -> None:
               user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
               scene_index INTEGER NOT NULL CHECK (scene_index >= 0 AND scene_index < 50),
               prompt TEXT NOT NULL,
-              duration_seconds INTEGER NOT NULL CHECK (duration_seconds IN (6,8,10)),
+              duration_seconds INTEGER NOT NULL CHECK (duration_seconds IN (6,8,10,20,30)),
               status TEXT NOT NULL DEFAULT 'planned'
                 CHECK (status IN ('planned','queued','generating','succeeded','failed')),
               generation_id UUID REFERENCES generations(id) ON DELETE SET NULL,
@@ -47,6 +49,18 @@ async def initialize_story_schema() -> None:
               created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
               UNIQUE(story_id, scene_index)
             )""")
+            # Idempotent migration: expand only the original 6/8/10 check.
+            # Replacing it in a transaction preserves all existing rows and indexes.
+            await conn.execute("""DO $$ BEGIN
+                IF EXISTS (SELECT 1 FROM pg_constraint
+                           WHERE conrelid='story_scenes'::regclass
+                             AND conname='story_scenes_duration_seconds_check'
+                             AND pg_get_constraintdef(oid) NOT LIKE '%30%') THEN
+                    ALTER TABLE story_scenes DROP CONSTRAINT story_scenes_duration_seconds_check;
+                    ALTER TABLE story_scenes ADD CONSTRAINT story_scenes_duration_seconds_check
+                        CHECK (duration_seconds IN (6,8,10,20,30));
+                END IF;
+            END $$""")
             await conn.execute("ALTER TABLE story_scenes ADD COLUMN IF NOT EXISTS generate_audio BOOLEAN NOT NULL DEFAULT TRUE")
             await conn.execute("ALTER TABLE story_scenes ADD COLUMN IF NOT EXISTS sound_direction TEXT NOT NULL DEFAULT ''")
             await conn.execute("CREATE INDEX IF NOT EXISTS idx_story_scenes_owner_story ON story_scenes(user_id, story_id, scene_index)")
@@ -163,7 +177,7 @@ async def delete_story(user_id: str, story_id: str) -> bool:
     row = await database.fetch_one("DELETE FROM story_projects WHERE id=%s AND user_id=%s RETURNING id",(story_id,user_id))
     return row is not None
 
-async def queue_assembly(user_id: str, story_id: str, idempotency_key: str) -> dict[str,Any]|None:
+async def queue_assembly(user_id: str, story_id: str, idempotency_key: str, *, retry_failed: bool = True) -> dict[str,Any]|None:
     key=idempotency_key.strip()
     if not key or len(key)>160:
         raise ValueError("Invalid idempotency key.")
@@ -180,7 +194,7 @@ async def queue_assembly(user_id: str, story_id: str, idempotency_key: str) -> d
             if existing:
                 if existing["story_id"] != story_id:
                     raise ValueError("Idempotency key was already used for another story.")
-                if existing["status"] == "failed":
+                if existing["status"] == "failed" and retry_failed:
                     await conn.execute("""UPDATE story_assembly_jobs SET status='queued',
                       error_code=NULL,lease_owner=NULL,lease_expires_at=NULL,updated_at=NOW()
                       WHERE id=%s AND user_id=%s""",(existing["id"],user_id))
@@ -210,6 +224,30 @@ async def queue_assembly(user_id: str, story_id: str, idempotency_key: str) -> d
                   FROM story_assembly_jobs WHERE user_id=%s AND idempotency_key=%s""",(user_id,key))).fetchone()
             await conn.execute("UPDATE story_projects SET status='assembling',error_code=NULL,updated_at=NOW() WHERE id=%s AND user_id=%s",(story_id,user_id))
             return {"story_id":story_id,**row}
+
+async def queue_ready_long_films(limit: int = 3) -> int:
+    """Recover opted-in 1/2/5-minute films without needing an open browser.
+
+    The same story lock and stable assembly key used by the app prevent a
+    race between the browser and worker from creating two assembly jobs.
+    Only fully completed 30-second scene batches become eligible.
+    """
+    rows = await database.fetch_all("""SELECT p.id::text, p.user_id::text
+      FROM story_projects p
+      WHERE p.status='generating' AND p.character_lock->>'auto_assemble'='true'
+        AND (SELECT count(*) FROM story_scenes s
+             WHERE s.story_id=p.id AND s.user_id=p.user_id) IN (2,4,10)
+        AND NOT EXISTS (
+            SELECT 1 FROM story_scenes s
+              LEFT JOIN generations g ON g.id=s.generation_id AND g.user_id=s.user_id
+            WHERE s.story_id=p.id AND s.user_id=p.user_id
+              AND (s.duration_seconds<>30 OR g.status IS DISTINCT FROM 'succeeded'
+                   OR COALESCE(s.result_object_key,g.result->>'object_key') IS NULL))
+      ORDER BY p.updated_at ASC LIMIT %s""", (limit,))
+    for row in rows:
+        await queue_assembly(row["user_id"], row["id"], f"story:{row['id']}:assembly:v1",retry_failed=False)
+    return len(rows)
+
 
 async def get_assembly_job(user_id: str, story_id: str) -> dict[str,Any]|None:
     return await database.fetch_one("""SELECT id::text,status,output_object_key,error_code,created_at,updated_at

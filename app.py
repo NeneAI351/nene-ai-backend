@@ -824,7 +824,8 @@ def generation_availability():
     enabled = os.getenv("NENE_DURABLE_GENERATION_CREATE_ENABLED", "").strip().lower() == "true"
     from provider_routing import provider_status
     from readiness import _valid_media_host_allowlist
-    video_available = any(item['available'] for item in provider_status())
+    video_providers = provider_status()
+    video_available = any(item['available'] for item in video_providers)
     accepting = enabled and video_available and _valid_media_host_allowlist(os.getenv('ALLOWED_MEDIA_HOSTS','')) and all(value for key,value in checks.items() if key!='ltx_provider_configured')
     from provider_routing import story_generation_profile
     story_profile = story_generation_profile()
@@ -834,6 +835,7 @@ def generation_availability():
             "story_audio_supported": story_profile is not None,
             "story_selected_scenes_supported": True,
             "story_generation": story_profile,
+            "video_durations": {item["id"]: item.get("video_durations", [6, 8, 10]) for item in video_providers if item["available"]},
             "story_lip_sync_supported": False,
             "talking_character_supported": ltx_ready,
             "speech_uploads_supported": bool(speech_assets.ffmpeg_executable()),
