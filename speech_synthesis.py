@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio,json,math,os,re,uuid
 from decimal import Decimal,ROUND_CEILING
 import httpx
-from fastapi import APIRouter,Depends,Header,HTTPException,Request
+from fastapi import APIRouter,Depends,Header,HTTPException,Query,Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel,ConfigDict,Field
 import database,generation_service,generation_store,generation_outbox,media_storage,provider_costs,speech_assets,pricing
 from auth import get_authenticated_user_id
@@ -73,6 +74,24 @@ async def create(body:Submit,request:Request,key:str=Header(alias='Idempotency-K
     except (generation_service.GenerationRequestConflict,generation_service.GenerationPriceChanged) as exc:raise HTTPException(409,str(exc))
     except ValueError as exc:raise HTTPException(422,str(exc))
     except RuntimeError:raise HTTPException(503,'Voice generation is temporarily unavailable.')
+
+@router.get('/generations')
+async def list_voice_tracks(request:Request,limit:int=Query(50,ge=1,le=50),offset:int=Query(0,ge=0),owner:str=Depends(get_authenticated_user_id)):
+    # Read only: list account-owned synthesis jobs without issuing signed media
+    # links or touching the generation queue, provider, or credit ledger.
+    await enforce_rate_limit(request,bucket='speech-library',limit=30,window_seconds=60)
+    try:
+        rows=await database.fetch_all(
+            """SELECT id::text AS id,status,request->>'prompt' AS text,
+                      request->>'tts_voice' AS voice,created_at::text AS created_at
+               FROM generations
+               WHERE user_id=%s AND generation_type='text-to-speech'
+               ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s""",
+            (owner,limit+1,offset))
+    except RuntimeError:
+        raise HTTPException(503,'Your voice tracks are temporarily unavailable.')
+    return JSONResponse({'tracks':rows[:limit],'next_offset':offset+limit if len(rows)>limit else None},
+        headers={'Cache-Control':'private, no-store'})
 
 @router.get('/generations/{job_id}')
 async def status(job_id:uuid.UUID,request:Request,owner:str=Depends(get_authenticated_user_id)):

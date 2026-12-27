@@ -88,3 +88,30 @@ def test_speech_availability_discloses_launch_lock_and_separate_video_cost(monke
     assert 'not enabled' in state['message'] and 'no credits' in state['message']
     monkeypatch.setattr(speech,'available',lambda:True)
     assert 'charged separately' in speech.availability()['message']
+
+@pytest.mark.asyncio
+async def test_voice_library_is_owner_scoped_paginated_read_only(monkeypatch):
+    from fastapi import FastAPI
+    other='33333333-3333-4333-8333-333333333333'
+    calls=[]
+    async def rows(sql,params):
+        calls.append((sql,params))
+        assert "user_id=%s" in sql and "generation_type='text-to-speech'" in sql
+        if params[0]==other:return []
+        return [{'id':JOB,'status':'succeeded','text':'My narration','voice':'Anne Hathaway','created_at':'2026-12-27'}]*2
+    monkeypatch.setattr(speech.database,'fetch_all',rows)
+    monkeypatch.setattr(speech,'enforce_rate_limit',AsyncMock())
+    create=AsyncMock();monkeypatch.setattr(speech.generation_service,'create_reserved_generation',create)
+    app=FastAPI();app.include_router(speech.router);app.dependency_overrides[speech.get_authenticated_user_id]=lambda:OWNER
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as client:
+        response=await client.get('/api/speech/generations?limit=1')
+        assert response.status_code==200
+        assert response.headers['cache-control']=='private, no-store'
+        assert response.json()=={'tracks':[{'id':JOB,'status':'succeeded','text':'My narration','voice':'Anne Hathaway','created_at':'2026-12-27'}],'next_offset':1}
+        assert calls[-1][1]==(OWNER,2,0)
+        assert (await client.get('/api/speech/generations?limit=51')).status_code==422
+        app.dependency_overrides[speech.get_authenticated_user_id]=lambda:other
+        result=await client.get('/api/speech/generations')
+        assert result.json()=={'tracks':[],'next_offset':None}
+        assert calls[-1][1][0]==other
+    assert create.await_count==0
