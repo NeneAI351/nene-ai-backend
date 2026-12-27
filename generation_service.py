@@ -115,8 +115,9 @@ async def create_reserved_generation(
     else:
         if provider not in {"ltx","magic-hour"}:
             raise ValueError("The durable worker currently supports the LTX provider only. Other providers remain disabled in this flow.")
-        if (generation_type != "audio-to-video" and duration_seconds not in {6, 8, 10}) or (generation_type == "audio-to-video" and not 2 <= duration_seconds <= 10):
-            raise ValueError("Duration must be one of the supported billable durations: 6, 8, or 10 seconds.")
+        from provider_routing import video_durations
+        if (generation_type != "audio-to-video" and duration_seconds not in video_durations(provider)) or (generation_type == "audio-to-video" and not 2 <= duration_seconds <= 10):
+            raise ValueError("Choose a supported billable duration for this video engine.")
         if generation_type not in {"text-to-video", "image-to-video", "audio-to-video"}:
             raise ValueError("Unsupported generation type.")
         if generation_type == "image-to-video" and not (source_image_id or image_url):

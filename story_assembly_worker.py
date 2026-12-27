@@ -45,7 +45,7 @@ def _download_private_object(object_key: str, destination: str) -> int:
         if f.read(64)[4:8]!=b"ftyp": raise ValueError("scene_video_invalid_mp4")
     return total
 
-def _normalize_scene(source: Path, target: Path, preserve_audio: bool = True, aspect_ratio: str = "16:9") -> None:
+def _normalize_scene(source: Path, target: Path, preserve_audio: bool = True, aspect_ratio: str = "16:9", target_seconds: int|None = None) -> None:
     """Give every clip matching video/audio streams without discarding sound.
 
     Duration follows the video, not a possibly shorter/longer soundtrack. Missing
@@ -62,16 +62,30 @@ def _normalize_scene(source: Path, target: Path, preserve_audio: bool = True, as
     has_audio=preserve_audio and any(stream.get('codec_type')=='audio' for stream in data.get('streams',[]))
     cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-copyts','-i',str(source)]
     if not has_audio:cmd+=['-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000']
+    # Long films use 480p and bounded encoder threads to avoid unnecessarily
+    # upscaling ten clips on the small production worker. Provider output can
+    # differ from the requested length by a few frames; normalize only the
+    # opted-in 30-second segments to exactly 30 seconds.
     width, height = (720, 1280) if aspect_ratio == "9:16" else (1280, 720)
+    duration_filter = ""
+    encoding_options = []
+    if target_seconds is not None:
+        if target_seconds != 30 or not 29 <= duration <= 32:
+            raise ValueError("long_film_scene_duration_mismatch")
+        width,height = (480,854) if aspect_ratio=="9:16" else (854,480)
+        duration_filter = ",tpad=stop_mode=clone:stop_duration=1"
+        cmd += ['-filter_threads','1']
+        encoding_options = ['-threads','1','-crf','24','-maxrate','2200k','-bufsize','4400k']
+        duration = target_seconds
     cmd+=['-map','0:v:0','-map','0:a:0' if has_audio else '1:a:0',
-          '-vf',f'setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p',
+          '-vf',f'setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p{duration_filter}',
           '-af',f'asetpts=PTS-({start if has_audio else 0})/TB,aresample=48000:async=1:first_pts=0,apad',
-          '-c:v','libx264','-preset','veryfast','-c:a','aac','-ar','48000','-ac','2',
+          '-c:v','libx264','-preset','veryfast',*encoding_options,'-c:a','aac','-ar','48000','-ac','2',
           '-t',str(duration),'-movflags','+faststart',str(target)]
     subprocess.run(cmd,check=True,timeout=MAX_ASSEMBLY_SECONDS,capture_output=True)
     if not target.exists() or target.stat().st_size<12:raise RuntimeError('scene_normalization_failed')
 
-def _assemble_and_upload(scene_keys: list[str], assembly_id: str, audio_flags: list[bool]|None = None, aspect_ratio: str = "16:9") -> dict[str,Any]:
+def _assemble_and_upload(scene_keys: list[str], assembly_id: str, audio_flags: list[bool]|None = None, aspect_ratio: str = "16:9", target_seconds: int|None = None) -> dict[str,Any]:
     if not scene_keys or len(scene_keys)>MAX_SCENES: raise ValueError("invalid_scene_count")
     with tempfile.TemporaryDirectory(prefix="nene-story-assembly-") as temp:
         root=Path(temp)
@@ -86,7 +100,10 @@ def _assemble_and_upload(scene_keys: list[str], assembly_id: str, audio_flags: l
         normalized=[]
         for index,source in enumerate(local):
             target=root/f"normalized-{index:03d}.mp4"
-            _normalize_scene(source,target, audio_flags[index] if audio_flags is not None else True, aspect_ratio)
+            if target_seconds is None:
+                _normalize_scene(source,target, audio_flags[index] if audio_flags is not None else True, aspect_ratio)
+            else:
+                _normalize_scene(source,target, audio_flags[index] if audio_flags is not None else True, aspect_ratio,target_seconds)
             normalized.append(target)
         concat_file=root/"concat.txt"
         # All paths are generated local paths without apostrophes.
@@ -96,6 +113,11 @@ def _assemble_and_upload(scene_keys: list[str], assembly_id: str, audio_flags: l
           "-f","concat","-safe","0","-i",str(concat_file),"-c","copy","-movflags","+faststart",str(output)],
           check=True,timeout=MAX_ASSEMBLY_SECONDS,capture_output=True)
         if not output.exists(): raise RuntimeError("story_assembly_output_missing")
+        if target_seconds is not None:
+            probe=subprocess.run(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(output)],check=True,timeout=30,capture_output=True,text=True)
+            total_duration=float(probe.stdout.strip())
+            if abs(total_duration-len(scene_keys)*target_seconds)>0.7:
+                raise ValueError("long_film_output_duration_mismatch")
         stored=media_storage.upload_video_file(str(output),assembly_id)
         return stored
 
@@ -137,7 +159,8 @@ async def _process_unlocked(job: dict[str,Any]) -> None:
     try:
         # Lock the story and verify every scene has a durable private MP4 result.
         rows=await database.fetch_all("""SELECT s.scene_index,s.generate_audio,COALESCE(s.result_object_key,g.result->>'object_key') AS object_key,
-          g.status AS generation_status, p.character_lock->>'film_aspect_ratio' AS film_aspect_ratio
+          g.status AS generation_status, p.character_lock->>'film_aspect_ratio' AS film_aspect_ratio,
+          p.character_lock->>'auto_assemble' AS auto_assemble,s.duration_seconds
           FROM story_scenes s JOIN story_projects p ON p.id=s.story_id AND p.user_id=s.user_id
           LEFT JOIN generations g ON g.id=s.generation_id AND g.user_id=s.user_id
           WHERE s.story_id=%s AND s.user_id=%s ORDER BY s.scene_index""",(story_id,user_id))
@@ -146,7 +169,9 @@ async def _process_unlocked(job: dict[str,Any]) -> None:
             raise ValueError("story_scenes_not_all_succeeded")
         if [r["scene_index"] for r in rows]!=list(range(len(rows))):
             raise ValueError("story_scene_order_incomplete")
-        stored=await asyncio.to_thread(_assemble_and_upload,[r["object_key"] for r in rows],job_id,[r.get("generate_audio",True) for r in rows],rows[0].get("film_aspect_ratio") or "16:9")
+        is_long=rows[0].get("auto_assemble")=="true" and len(rows) in {2,4,10} and all(r.get("duration_seconds")==30 for r in rows)
+        args=([r["object_key"] for r in rows],job_id,[r.get("generate_audio",True) for r in rows],rows[0].get("film_aspect_ratio") or "16:9")
+        stored=await asyncio.to_thread(_assemble_and_upload,*args,*([30] if is_long else []))
         async with database._pool.connection() as conn:
             async with conn.transaction():
                 # Owner-scoped finalization and job completion commit together.
@@ -192,6 +217,10 @@ async def run_worker() -> None:
     worker_id=f"story-assembly-{uuid.uuid4()}"
     try:
         while True:
+            try:
+                await story_store.queue_ready_long_films()
+            except Exception:
+                logger.exception("Long film recovery scan interrupted")
             job=await _claim_job(worker_id)
             if job is None:
                 await asyncio.sleep(2)

@@ -44,3 +44,19 @@ def test_scene_indexes_must_be_contiguous_from_zero():
             {"scene_index":0,"prompt":"Opening","duration_seconds":6},
             {"scene_index":2,"prompt":"Ending","duration_seconds":6},
         ])
+
+@pytest.mark.asyncio
+async def test_long_film_auto_assembly_uses_existing_idempotent_key(monkeypatch):
+    from unittest.mock import AsyncMock
+    import story_store
+    rows=[{'id':'story-a','user_id':'owner-a'},{'id':'story-b','user_id':'owner-b'}]
+    fetch=AsyncMock(return_value=rows)
+    queue=AsyncMock()
+    monkeypatch.setattr(story_store.database,'fetch_all',fetch)
+    monkeypatch.setattr(story_store,'queue_assembly',queue)
+    assert await story_store.queue_ready_long_films()==2
+    assert "auto_assemble" in fetch.call_args.args[0]
+    assert "IN (2,4,10)" in fetch.call_args.args[0]
+    assert queue.call_args_list[0].args==('owner-a','story-a','story:story-a:assembly:v1')
+    assert queue.call_args_list[1].args==('owner-b','story-b','story:story-b:assembly:v1')
+    assert all(call.kwargs=={'retry_failed':False} for call in queue.call_args_list)

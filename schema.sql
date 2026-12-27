@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS story_scenes (
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   scene_index INTEGER NOT NULL CHECK (scene_index >= 0 AND scene_index < 50),
   prompt TEXT NOT NULL,
-  duration_seconds INTEGER NOT NULL CHECK (duration_seconds IN (6,8,10)),
+  duration_seconds INTEGER NOT NULL CHECK (duration_seconds IN (6,8,10,20,30)),
   status TEXT NOT NULL DEFAULT 'planned'
     CHECK (status IN ('planned','queued','generating','succeeded','failed')),
   generation_id UUID REFERENCES generations(id) ON DELETE SET NULL,

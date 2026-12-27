@@ -9,6 +9,7 @@ import media_storage
 import database
 from auth import get_authenticated_user_id
 import story_store
+from provider_routing import H3_VIDEO_DURATIONS, video_durations
 
 router = APIRouter(prefix="/api/stories", tags=["stories"])
 
@@ -30,8 +31,8 @@ class SceneInput(BaseModel):
     @field_validator("duration_seconds")
     @classmethod
     def supported_duration(cls, value: int) -> int:
-        if value not in {6, 8, 10}:
-            raise ValueError("Scene duration must be 6, 8, or 10 seconds.")
+        if value not in H3_VIDEO_DURATIONS:
+            raise ValueError("Scene duration must be 6, 8, 10, 20, or 30 seconds.")
         return value
 
 class ScenesSave(BaseModel):
@@ -72,7 +73,7 @@ async def quote_story(body: StoryQuote, user_id: str=Depends(get_authenticated_u
     try:
         for index, scene in enumerate(body.scenes):
             # Native scene sound is not an uploaded-audio lip-sync contract.
-            if (scene.provider, scene.model) not in {("ltx","ltx-2-5-fast"),("magic-hour","minimax-h3")} or scene.resolution not in ({"480p", "720p", "1080p"} if scene.provider == "magic-hour" else {"720p", "1080p"}) or scene.duration not in {6, 8, 10}:
+            if (scene.provider, scene.model) not in {("ltx","ltx-2-5-fast"),("magic-hour","minimax-h3")} or scene.resolution not in ({"480p", "720p", "1080p"} if scene.provider == "magic-hour" else {"720p", "1080p"}) or scene.duration not in video_durations(scene.provider):
                 raise ValueError("Unsupported story scene settings.")
             cost = Decimal(str(price_quote(scene.provider, scene.model, scene.resolution, scene.duration)["recommended_credits"]))
             if not cost.is_finite() or cost <= 0:
@@ -139,8 +140,8 @@ async def save_scenes(story_id: uuid.UUID,body: ScenesSave,user_id: str=Depends(
     scenes=[s.model_dump() for s in body.scenes]
     try: _ensure_unique_scene_indexes(scenes)
     except ValueError as exc: raise HTTPException(status_code=422,detail=str(exc))
-    if any(s["duration_seconds"] not in {6,8,10} for s in scenes):
-        raise HTTPException(status_code=422,detail="Scene duration must be 6, 8, or 10 seconds.")
+    if any(s["duration_seconds"] not in H3_VIDEO_DURATIONS for s in scenes):
+        raise HTTPException(status_code=422,detail="Scene duration must be 6, 8, 10, 20, or 30 seconds.")
     scenes.sort(key=lambda s:s["scene_index"])
     try: story=await story_store.save_scenes(user_id,str(story_id),scenes)
     except ValueError as exc: raise HTTPException(status_code=409,detail=str(exc))

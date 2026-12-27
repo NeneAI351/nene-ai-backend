@@ -55,15 +55,16 @@ def transport(monkeypatch,response=None,error=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind',['text-to-video','image-to-video'])
-async def test_backup_submission_pins_model_and_billable_settings(configured,monkeypatch,kind):
+@pytest.mark.parametrize('duration',[6,20,30])
+async def test_backup_submission_pins_model_and_billable_settings(configured,monkeypatch,kind,duration):
     calls=transport(monkeypatch,httpx.Response(200,json={'id':'provider-job','credits_charged':288}))
     monkeypatch.setattr(backup.database,'fetch_one',AsyncMock(return_value={'object_key':f'source-images/{OWNER}/{ASSET}.png'}))
     monkeypatch.setattr(backup.media_storage,'create_signed_source_image_url',lambda *args:'https://storage.test/source.png?signature=temporary')
-    await worker._dispatch(generation(kind,generate_audio=False))
+    await worker._dispatch(generation(kind,generate_audio=False,duration=duration))
     assert len(calls)==1
     method,url,params=calls[0];body=params['json']
     assert url==backup.BASE+'/v1/'+kind
-    assert body['model']=='minimax-h3' and body['end_seconds']==6 and body['audio'] is False
+    assert body['model']=='minimax-h3' and body['end_seconds']==duration and body['audio'] is False
     assert body['resolution']=='720p'
     backup.generation_store.begin_submission.assert_awaited_once_with(OWNER,JOB)
     backup.generation_store.attach_provider_job.assert_awaited_once_with(OWNER,JOB,'magic-hour','provider-job')

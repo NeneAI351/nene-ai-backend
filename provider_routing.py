@@ -35,6 +35,13 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     },
 }
 
+BASE_VIDEO_DURATIONS = (6, 8, 10)
+H3_VIDEO_DURATIONS = (6, 8, 10, 20, 30)
+
+def video_durations(provider: str) -> tuple[int, ...]:
+    return H3_VIDEO_DURATIONS if provider == "magic-hour" else BASE_VIDEO_DURATIONS
+
+
 ALIASES = {"magic hour": "magic-hour", "magic_hour": "magic-hour"}
 
 
@@ -62,6 +69,7 @@ def provider_status() -> list[dict[str, Any]]:
             "id": key,
             "label": item["label"],
             "generation_types": list(item["generation_types"]),
+            "video_durations": list(video_durations(key)),
             "available": enabled,
             "status": "available" if enabled else (
                 "adapter_not_verified" if not item["adapter_enabled"] else "configuration_required"
@@ -87,8 +95,8 @@ def select_provider(
     requested = _key(mode)
     if generation_type not in {"text-to-video", "image-to-video", "audio-to-video"}:
         raise ValueError("Unsupported generation type.")
-    if (generation_type != "audio-to-video" and duration_seconds not in {6, 8, 10}) or (generation_type == "audio-to-video" and not 2 <= duration_seconds <= 10):
-        raise ValueError("Duration must be one of 6, 8, or 10 seconds.")
+    if (generation_type != "audio-to-video" and duration_seconds not in H3_VIDEO_DURATIONS) or (generation_type == "audio-to-video" and not 2 <= duration_seconds <= 10):
+        raise ValueError("Duration must be one of 6, 8, 10, 20, or 30 seconds.")
     if requested != "auto" and requested not in PROVIDERS:
         raise ValueError("Choose Auto, Magic Hour, Pixazo, or LTX.")
 
@@ -99,6 +107,7 @@ def select_provider(
         if not p["available"] or generation_type not in p["generation_types"]:
             continue
         if provider == 'magic-hour' and resolution not in {'480p','720p','1080p'}:continue
+        if generation_type != 'audio-to-video' and duration_seconds not in video_durations(provider):continue
         # Pricing must be calculated by the authoritative pricing module after
         # selection. Never trust a browser-provided credit quote.
         return {
@@ -133,5 +142,5 @@ def story_generation_profile() -> dict[str, Any] | None:
                 'durations':[6,8,10],'reference_aspect_ratio':'16:9','lip_sync_supported':False}
     if 'magic-hour' in available:
         return {'provider':'magic-hour','model':'minimax-h3','resolutions':['480p','720p','1080p'],
-                'durations':[6,8,10],'reference_aspect_ratio':None,'lip_sync_supported':False}
+                'durations':list(H3_VIDEO_DURATIONS),'reference_aspect_ratio':None,'lip_sync_supported':False}
     return None

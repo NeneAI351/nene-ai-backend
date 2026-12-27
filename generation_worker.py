@@ -460,6 +460,12 @@ async def consume_events(worker_id: str, stop: asyncio.Event) -> None:
 async def consume_story_assemblies(worker_id: str, stop: asyncio.Event) -> None:
     import story_assembly_worker
     while not stop.is_set():
+        # Discover long films even when other assembly jobs are waiting.
+        # A failure in the new recovery scan must not stop the existing queue.
+        try:
+            await story_assembly_worker.story_store.queue_ready_long_films()
+        except Exception:
+            logger.exception("Long film recovery scan interrupted")
         try:
             job = await story_assembly_worker._claim_job(worker_id)
             if job:
