@@ -114,7 +114,7 @@ EXPORT_SECTIONS={
  'credit_history':('credit_ledger','user_id','id,generation_id,entry_type,amount,balance_after,created_at'),
  'purchases':('payment_orders','user_id','id,reference,provider,mode,package_id,amount_kobo,currency,credits,status,created_at,paid_at'),
  'agreements':('account_agreements','user_id','terms_version,refund_policy_version,terms_snapshot,accepted_at'),
- 'support_reports':('support_reports','user_id','id,kind,message,rating,status,created_at'),
+ 'support_reports':('support_reports','user_id','id,kind,message,rating,status,created_at,COALESCE(feedback_category,kind) AS category,screenshot_jpeg IS NOT NULL AS has_screenshot'),
 }
 EXPORT_SECTION_LIMIT=500
 EXPORT_MAX_BYTES=8*1024*1024
