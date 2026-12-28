@@ -202,11 +202,12 @@ async def owner_session(conn, request: Request, user_id: str):
     sid = verified_session_id(claims)
     if not sid:
         return None
-    return await (await conn.execute("""SELECT s.factor_id::text, s.aal::text AS aal
-        FROM auth.sessions s JOIN auth.users a ON a.id=s.user_id JOIN users u ON u.id=a.id
-        WHERE s.id=%s AND s.user_id=%s AND (s.not_after IS NULL OR s.not_after>NOW())
-          AND u.status='active' AND a.email_confirmed_at IS NOT NULL AND a.deleted_at IS NULL
-          AND NOT a.is_anonymous AND (a.banned_until IS NULL OR a.banned_until<=NOW())
+    # The production API role must never receive access to the auth schema.
+    # The non-exposed security-barrier view contains ONLY the fixed owner's
+    # live verified sessions and four non-secret columns.
+    return await (await conn.execute("""SELECT s.factor_id, s.aal
+        FROM nene_feedback_private.owner_sessions s JOIN users u ON u.id=s.user_id
+        WHERE s.session_id=%s AND s.user_id=%s AND u.status='active'
           AND NOT EXISTS (SELECT 1 FROM privacy_deleted_subjects p WHERE p.subject_digest=%s)""",
         (sid,user_id,hashlib.sha256(user_id.encode()).hexdigest()))).fetchone()
 
@@ -215,8 +216,8 @@ async def pinned_factor(conn, user_id: str):
     # The factor must be explicitly activated out-of-band. No public endpoint
     # may activate or change a factor. Verify that the chosen factor still exists.
     return await (await conn.execute("""SELECT p.factor_id::text FROM support_admin_factors p
-        JOIN auth.mfa_factors f ON f.id=p.factor_id AND f.user_id=p.user_id
-        WHERE p.user_id=%s AND f.factor_type='totp' AND f.status='verified'""", (user_id,))).fetchone()
+        JOIN nene_feedback_private.owner_verified_factors f ON f.factor_id=p.factor_id AND f.user_id=p.user_id
+        WHERE p.user_id=%s""", (user_id,))).fetchone()
 
 
 async def admin_context(conn, request: Request, user_id: str) -> int:
@@ -243,8 +244,8 @@ async def admin_access(request: Request, user_id: str = Depends(get_authenticate
             return {"owner": False}
         pin = await pinned_factor(conn, user_id)
         if not pin:
-            verified = await (await conn.execute("""SELECT count(*) AS n FROM auth.mfa_factors
-                WHERE user_id=%s AND status='verified' AND factor_type='totp'""", (user_id,))).fetchone()
+            verified = await (await conn.execute("""SELECT count(*) AS n FROM nene_feedback_private.owner_verified_factors
+                WHERE user_id=%s""", (user_id,))).fetchone()
             return {"owner": True, "setup": "activation_required" if verified["n"] else "enroll", "unlocked": False}
         remaining = recent_totp_seconds(getattr(request.state, "auth_claims", {}))
         unlocked = bool(remaining and session["aal"] == "aal2" and session["factor_id"] == pin["factor_id"])
