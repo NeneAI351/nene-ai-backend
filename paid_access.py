@@ -36,6 +36,32 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
             ('45dab05c-16b7-44d6-a4b5-462fb713c755'::uuid,500)
         ) approved(id,amount) ON approved.id=l.id AND approved.amount=l.amount
         WHERE l.user_id=%s AND l.entry_type='bonus'
+        UNION ALL
+        -- December 28: exact owner-approved top-ups for one six-second video each.
+        -- Match immutable ledger ID, amount, campaign, and paired wallet operation.
+        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        JOIN wallet_operations o USING (user_id,operation_key)
+        JOIN (VALUES
+            ('50fe4df5-07d1-40e0-8384-34acb96bd4f0'::uuid,142),
+            ('d73e5262-da4f-483b-b121-a0e88700ae44'::uuid,142),
+            ('70c1d437-7a82-49fc-8bfb-fefaae470b69'::uuid,142),
+            ('e2f68cd4-8ef2-4eba-8358-d07fe5a77718'::uuid,142),
+            ('53788f49-5087-4049-8e56-c86d392dd5e9'::uuid,112),
+            ('01740469-8f5c-49e7-a9bf-b5582e40c16c'::uuid,112),
+            ('a1b14856-59bf-42de-bfdb-63029425baf2'::uuid,112),
+            ('ee5867c7-db54-477e-a8fa-7c48f6803b68'::uuid,112),
+            ('8e121d10-ee81-483b-b589-74cc027c36b7'::uuid,82),
+            ('12d932a0-c2e1-455d-8c53-d926efbd04c2'::uuid,82),
+            ('118e957b-e975-4766-8af3-1b27eee725aa'::uuid,82),
+            ('3e538794-6b25-40c9-84ee-adf0d643c5fd'::uuid,82),
+            ('92cc41a0-b62e-41ae-b2bd-471bf7bc7a1e'::uuid,52),
+            ('553891a2-b814-486a-b5b5-1593619ca4c5'::uuid,52),
+            ('09451fe0-699a-4ede-8fdd-5baba2424aab'::uuid,52),
+            ('4a7cdc74-7a35-4a4a-ba72-af64b5b8e4fa'::uuid,60)
+        ) approved(id,amount) ON approved.id=l.id AND approved.amount=l.amount
+        WHERE l.user_id=%s AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-28:one-six-second-video'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount
     ), periods AS (
         SELECT user_id,created_at,SUM(amount) AS amount,
                LEAD(created_at) OVER (ORDER BY created_at) AS next_grant
@@ -56,7 +82,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND l.metadata->>'tester_eligible'='true' AND l.amount<0
         ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
+        (user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
