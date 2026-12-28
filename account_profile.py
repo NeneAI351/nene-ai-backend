@@ -109,6 +109,21 @@ async def initialize_profile_schema():
             action TEXT NOT NULL CHECK(action IN ('list','detail','screenshot','status')),
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS support_rate_limits (
+            bucket TEXT NOT NULL CHECK(bucket IN ('feedback-submit','feedback-own-screenshot','support-admin-access','support-admin-list','support-admin-detail','support-admin-screenshot','support-admin-status')),
+            scope_key TEXT NOT NULL CHECK(scope_key ~ '^(account:[0-9a-f]{64}|network:[0-9a-f]{32})$'),
+            hits INTEGER NOT NULL CHECK(hits BETWEEN 1 AND 1001),
+            expires_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY(bucket,scope_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_support_rate_limits_expiry ON support_rate_limits(expires_at);
+        ALTER TABLE support_rate_limits ENABLE ROW LEVEL SECURITY;
+        REVOKE ALL ON support_rate_limits FROM PUBLIC;
+        DO $support_rate_perms$
+        BEGIN
+           IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN REVOKE ALL ON support_rate_limits FROM anon; END IF;
+           IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN REVOKE ALL ON support_rate_limits FROM authenticated; END IF;
+        END $support_rate_perms$;
         ALTER TABLE support_admin_factors ENABLE ROW LEVEL SECURITY;
         ALTER TABLE support_admin_audit ENABLE ROW LEVEL SECURITY;
         REVOKE ALL ON support_admin_factors,support_admin_audit FROM PUBLIC;
