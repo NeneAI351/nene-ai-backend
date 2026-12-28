@@ -217,3 +217,38 @@ async def test_dec28_video_topup_requires_exact_approved_ledger_and_operation(pa
     assert Decimal(balance['video_available_credits']) == (Decimal(142) if case=='approved' else Decimal(0))
     assert Decimal(balance['paid_available_credits']) == 0
     assert EDIT_PRICE == Decimal(30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', [
+    'approved', 'wrong_account', 'wrong_id', 'wrong_amount',
+    'wrong_campaign', 'missing_operation', 'wrong_operation_amount',
+])
+async def test_owner_dec28_topup_only_exact_approved_grant(paid_db, case):
+    from wallet import get_paid_wallet
+    from paid_access import VOICE_TEST_ACCOUNT
+    user = paid_db if case == 'wrong_account' else VOICE_TEST_ACCOUNT
+    if user != paid_db:
+        await database.execute('INSERT INTO users(id) VALUES (%s)', (user,))
+    try:
+        await fund_paid(user, '36')
+        amount = 105 if case == 'wrong_amount' else 106
+        ledger = str(uuid.uuid4()) if case == 'wrong_id' else '027c1ea4-990b-4253-8941-38db565e33c3'
+        key = 'unapproved:owner-grant' if case == 'wrong_campaign' else 'owner-test:2026-12-28:one-six-second-video'
+        await database.execute(
+            'UPDATE wallets SET available_credits=available_credits+%s,lifetime_bonus=lifetime_bonus+%s WHERE user_id=%s',
+            (amount,amount,user))
+        await database.execute(
+            "INSERT INTO credit_ledger (id,user_id,entry_type,amount,balance_after,operation_key) VALUES (%s,%s,'bonus',%s,%s,%s)",
+            (ledger,user,amount,36+amount,key))
+        assert Decimal((await get_paid_wallet(user))['video_available_credits']) == 36
+        if case != 'missing_operation':
+            await database.execute(
+                "INSERT INTO wallet_operations (id,user_id,operation_key,operation_type,amount) VALUES (%s,%s,%s,'tester_bonus',%s)",
+                (str(uuid.uuid4()),user,key,107 if case == 'wrong_operation_amount' else amount))
+        balance = await get_paid_wallet(user)
+        assert Decimal(balance['video_available_credits']) == (142 if case == 'approved' else 36)
+        assert Decimal(balance['paid_available_credits']) == 36
+    finally:
+        if user != paid_db:
+            await database.execute('DELETE FROM users WHERE id=%s', (user,))
