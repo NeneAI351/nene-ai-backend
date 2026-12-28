@@ -193,3 +193,27 @@ async def test_dec26_three_photo_edits_grant(paid_db,monkeypatch,key,amount,oper
             assert error.value.status_code==402
     assert provider.await_count==(3 if eligible else 0)
     assert Decimal((await get_paid_wallet(user))['paid_available_credits'])==0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['approved', 'wrong_id', 'wrong_amount', 'wrong_campaign', 'missing_operation'])
+async def test_dec28_video_topup_requires_exact_approved_ledger_and_operation(paid_db,case):
+    from wallet import get_paid_wallet
+    from paid_access import EDIT_PRICE
+    owner=paid_db
+    ledger_id='50fe4df5-07d1-40e0-8384-34acb96bd4f0' if case != 'wrong_id' else str(uuid.uuid4())
+    key='closed-testing:2026-12-28:one-six-second-video' if case != 'wrong_campaign' else 'unapproved:campaign'
+    amount=142 if case != 'wrong_amount' else 141
+    await wallet_store.ensure_wallet(owner)
+    await database.execute('UPDATE wallets SET available_credits=%s,lifetime_bonus=%s WHERE user_id=%s',(amount,amount,owner))
+    await database.execute(
+        "INSERT INTO credit_ledger (id,user_id,entry_type,amount,balance_after,operation_key) VALUES (%s,%s,'bonus',%s,%s,%s)",
+        (ledger_id,owner,amount,amount,key))
+    if case != 'missing_operation':
+        await database.execute(
+            "INSERT INTO wallet_operations (id,user_id,operation_key,operation_type,amount) VALUES (%s,%s,%s,'tester_bonus',%s)",
+            (str(uuid.uuid4()),owner,key,amount))
+    balance=await get_paid_wallet(owner)
+    assert Decimal(balance['video_available_credits']) == (Decimal(142) if case=='approved' else Decimal(0))
+    assert Decimal(balance['paid_available_credits']) == 0
+    assert EDIT_PRICE == Decimal(30)
