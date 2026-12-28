@@ -110,7 +110,7 @@ async def initialize_profile_schema():
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         CREATE TABLE IF NOT EXISTS support_rate_limits (
-            bucket TEXT NOT NULL CHECK(bucket IN ('feedback-submit','feedback-own-screenshot','support-admin-access','support-admin-list','support-admin-detail','support-admin-screenshot','support-admin-status')),
+            bucket TEXT NOT NULL CHECK(bucket IN ('feedback-submit','feedback-own-screenshot','support-admin-access','support-admin-list','support-admin-detail','support-admin-screenshot','support-admin-status','payment-checkout','payment-verify')),
             scope_key TEXT NOT NULL CHECK(scope_key ~ '^(account:[0-9a-f]{64}|network:[0-9a-f]{32})$'),
             hits INTEGER NOT NULL CHECK(hits BETWEEN 1 AND 1001),
             expires_at TIMESTAMPTZ NOT NULL,

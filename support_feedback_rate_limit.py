@@ -16,6 +16,7 @@ logger = logging.getLogger("nene-ai.security")
 BUCKETS = frozenset({
     "feedback-submit", "feedback-own-screenshot", "support-admin-access",
     "support-admin-list", "support-admin-detail", "support-admin-screenshot", "support-admin-status",
+    "payment-checkout", "payment-verify",
 })
 
 _COUNTER_SQL = """INSERT INTO support_rate_limits(bucket,scope_key,hits,expires_at)
@@ -32,11 +33,15 @@ _CLEANUP_SQL = """DELETE FROM support_rate_limits WHERE (bucket,scope_key) IN
      ORDER BY expires_at LIMIT 50 FOR UPDATE SKIP LOCKED)"""
 
 
-async def enforce_rate_limit(request: Request, *, user_id: str, bucket: str, limit: int, window_seconds: int) -> None:
+async def enforce_rate_limit(request: Request, *, user_id: str, bucket: str, limit: int, window_seconds: int, network_limit: int | None = None) -> None:
+    network_limit = limit if network_limit is None else network_limit
+    if not 1 <= network_limit <= 1000:
+        raise ValueError("Invalid network abuse-protection configuration.")
     if bucket not in BUCKETS or not 1 <= limit <= 1000 or not 1 <= window_seconds <= 3600:
-        raise ValueError("Invalid feedback abuse-protection configuration.")
+        raise ValueError("Invalid abuse-protection configuration.")
+    unavailable = "Payment abuse protection is temporarily unavailable." if bucket.startswith("payment-") else "Feedback abuse protection is temporarily unavailable."
     if database._pool is None:
-        raise HTTPException(503, "Feedback abuse protection is temporarily unavailable.")
+        raise HTTPException(503, unavailable)
     # Hash verified identity and the network independently; no raw addresses
     # or user IDs are retained in the ephemeral rate-limit table.
     account_key = "account:" + hashlib.sha256(user_id.encode()).hexdigest()
@@ -46,19 +51,19 @@ async def enforce_rate_limit(request: Request, *, user_id: str, bucket: str, lim
             async with conn.transaction():
                 # Consistent key order prevents lock inversions between requests.
                 results = []
-                for key in (account_key, network_key):
-                    row = await (await conn.execute(_COUNTER_SQL, (bucket,key,window_seconds,limit+1))).fetchone()
+                for key, cap in ((account_key,limit),(network_key,network_limit)):
+                    row = await (await conn.execute(_COUNTER_SQL, (bucket,key,window_seconds,cap+1))).fetchone()
                     if row is None:
                         raise RuntimeError("Rate limit counter unavailable")
-                    results.append(row)
+                    results.append((row,cap))
                 await conn.execute(_CLEANUP_SQL)
     except HTTPException:
         raise
     except Exception:
         logger.warning("Feedback rate-limit database unavailable for bucket=%s", bucket)
-        raise HTTPException(503, "Feedback abuse protection is temporarily unavailable.") from None
+        raise HTTPException(503, unavailable) from None
     # The transaction committed the counters before a denial is returned.
-    blocked = [r["retry_after"] for r in results if r["hits"] > limit]
+    blocked = [r["retry_after"] for r,cap in results if r["hits"] > cap]
     if blocked:
         raise HTTPException(429, "Too many requests. Please wait before trying again.",
                             headers={"Retry-After": str(max(blocked))})
