@@ -26,7 +26,7 @@ from account_agreement_store import require_account_agreement
 from account_profile import require_database
 from account_privacy import auth_project_matches
 from auth import get_authenticated_user_id
-from rate_limits import enforce_rate_limit
+from support_feedback_rate_limit import enforce_rate_limit
 
 router = APIRouter(prefix="/api/account", tags=["private-feedback"])
 OWNER_ID = "99744e93-6ef2-44a5-8e87-8f9f1f9ab532"
@@ -125,7 +125,7 @@ def clean_screenshot(value: str | None) -> bytes | None:
 @router.post("/feedback")
 async def submit_feedback(request: Request, user_id: str = Depends(get_authenticated_user_id)):
     require_database()
-    await enforce_rate_limit(request, bucket="feedback-submit", limit=30, window_seconds=60)
+    await enforce_rate_limit(request, user_id=user_id, bucket="feedback-submit", limit=30, window_seconds=60)
     body = await parse_feedback(request)
     fingerprint = hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude={"request_id"}), sort_keys=True).encode()).hexdigest()
     screenshot = await asyncio.to_thread(clean_screenshot, body.screenshot)
@@ -168,7 +168,7 @@ def screenshot_response(raw: bytes | None) -> Response:
 @router.get("/feedback/{report_id}/screenshot")
 async def own_screenshot(report_id: uuid.UUID, request: Request, user_id: str = Depends(get_authenticated_user_id)):
     require_database()
-    await enforce_rate_limit(request, bucket="feedback-own-screenshot", limit=30, window_seconds=60)
+    await enforce_rate_limit(request, user_id=user_id, bucket="feedback-own-screenshot", limit=30, window_seconds=60)
     row = await database.fetch_one("SELECT screenshot_jpeg FROM support_reports WHERE id=%s AND user_id=%s", (str(report_id), user_id))
     return screenshot_response(row["screenshot_jpeg"] if row else None)
 
@@ -237,7 +237,7 @@ async def admin_access(request: Request, user_id: str = Depends(get_authenticate
     if user_id != OWNER_ID:
         return {"owner": False}
     require_database()
-    await enforce_rate_limit(request, bucket="support-admin-access", limit=30, window_seconds=60)
+    await enforce_rate_limit(request, user_id=user_id, bucket="support-admin-access", limit=30, window_seconds=60)
     async with database._pool.connection() as conn:
         session = await owner_session(conn, request, user_id)
         if not session:
@@ -267,7 +267,9 @@ async def list_admin_reports(request: Request, body: AdminSearch, user_id: str =
     # Search terms stay in the request body rather than URLs and access logs.
     status,category,q,page=body.status,body.category,body.q,body.page
     require_database()
-    await enforce_rate_limit(request, bucket="support-admin-list", limit=30, window_seconds=60)
+    if user_id != OWNER_ID:
+        raise HTTPException(403, "Admin access is unavailable.")
+    await enforce_rate_limit(request, user_id=user_id, bucket="support-admin-list", limit=30, window_seconds=60)
     async with database._pool.connection() as conn:
         async with conn.transaction():
             remaining = await admin_context(conn, request, user_id)
@@ -286,7 +288,9 @@ async def list_admin_reports(request: Request, body: AdminSearch, user_id: str =
 @router.get("/support-admin/reports/{report_id}")
 async def admin_detail(report_id: uuid.UUID, request: Request, user_id: str = Depends(get_authenticated_user_id)):
     require_database()
-    await enforce_rate_limit(request, bucket="support-admin-detail", limit=60, window_seconds=60)
+    if user_id != OWNER_ID:
+        raise HTTPException(403, "Admin access is unavailable.")
+    await enforce_rate_limit(request, user_id=user_id, bucket="support-admin-detail", limit=60, window_seconds=60)
     async with database._pool.connection() as conn:
         async with conn.transaction():
             remaining = await admin_context(conn, request, user_id)
@@ -300,7 +304,9 @@ async def admin_detail(report_id: uuid.UUID, request: Request, user_id: str = De
 @router.get("/support-admin/reports/{report_id}/screenshot")
 async def admin_screenshot(report_id: uuid.UUID, request: Request, user_id: str = Depends(get_authenticated_user_id)):
     require_database()
-    await enforce_rate_limit(request, bucket="support-admin-screenshot", limit=30, window_seconds=60)
+    if user_id != OWNER_ID:
+        raise HTTPException(403, "Admin access is unavailable.")
+    await enforce_rate_limit(request, user_id=user_id, bucket="support-admin-screenshot", limit=30, window_seconds=60)
     async with database._pool.connection() as conn:
         async with conn.transaction():
             await admin_context(conn, request, user_id)
@@ -314,7 +320,9 @@ async def admin_screenshot(report_id: uuid.UUID, request: Request, user_id: str 
 @router.patch("/support-admin/reports/{report_id}")
 async def admin_status(report_id: uuid.UUID, body: StatusUpdate, request: Request, user_id: str = Depends(get_authenticated_user_id)):
     require_database()
-    await enforce_rate_limit(request, bucket="support-admin-status", limit=30, window_seconds=60)
+    if user_id != OWNER_ID:
+        raise HTTPException(403, "Admin access is unavailable.")
+    await enforce_rate_limit(request, user_id=user_id, bucket="support-admin-status", limit=30, window_seconds=60)
     async with database._pool.connection() as conn:
         async with conn.transaction():
             remaining = await admin_context(conn, request, user_id)
