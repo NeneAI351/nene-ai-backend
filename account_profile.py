@@ -92,6 +92,36 @@ async def initialize_profile_schema():
             UNIQUE(user_id,request_id)
         );
         CREATE INDEX IF NOT EXISTS idx_support_reports_owner_created ON support_reports(user_id,created_at DESC);
+        ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS feedback_category TEXT
+            CHECK(feedback_category IN ('general','rating','problem','suggestion','credit_recovery','usage','abuse'));
+        ALTER TABLE support_reports ADD COLUMN IF NOT EXISTS screenshot_jpeg BYTEA
+            CHECK(octet_length(screenshot_jpeg)<=307200);
+        CREATE INDEX IF NOT EXISTS idx_support_reports_admin_created ON support_reports(created_at DESC,id DESC);
+        CREATE TABLE IF NOT EXISTS support_admin_factors (
+            user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            factor_id UUID NOT NULL UNIQUE,
+            activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS support_admin_audit (
+            id UUID PRIMARY KEY,
+            admin_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            report_id UUID REFERENCES support_reports(id) ON DELETE SET NULL,
+            action TEXT NOT NULL CHECK(action IN ('list','detail','screenshot','status')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        ALTER TABLE support_admin_factors ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE support_admin_audit ENABLE ROW LEVEL SECURITY;
+        REVOKE ALL ON support_admin_factors,support_admin_audit FROM PUBLIC;
+        DO $support_perms$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
+            REVOKE ALL ON support_reports,support_admin_factors,support_admin_audit FROM anon;
+          END IF;
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
+            REVOKE ALL ON support_reports,support_admin_factors,support_admin_audit FROM authenticated;
+          END IF;
+        END $support_perms$;
+
         ALTER TABLE account_profiles ENABLE ROW LEVEL SECURITY;
         ALTER TABLE support_reports ENABLE ROW LEVEL SECURITY;
         REVOKE ALL ON account_profiles,support_reports FROM PUBLIC;
@@ -127,7 +157,8 @@ async def update_profile(body: ProfileUpdate, user_id: str = Depends(get_authent
 @router.get('/reports')
 async def get_reports(user_id: str = Depends(get_authenticated_user_id)):
     require_database()
-    rows = await database.fetch_all('''SELECT id,request_id,kind,message,rating,status,created_at
+    rows = await database.fetch_all('''SELECT id,request_id,kind,message,rating,status,created_at,
+        COALESCE(feedback_category,kind) AS category, screenshot_jpeg IS NOT NULL AS has_screenshot
         FROM support_reports WHERE user_id=%s ORDER BY created_at DESC,id DESC LIMIT 50''', (user_id,))
     return {'reports': rows, 'staff_notification_enabled': False}
 
