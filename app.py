@@ -33,6 +33,7 @@ from payments import router as payments_router, initialize_payment_schema
 from wallet_store import initialize_wallet_schema
 from rate_limits import enforce_rate_limit, close_rate_limit_client
 from auth import get_authenticated_user_id
+from security_boundaries import RequestBodyLimit
 from readiness import router as readiness_router
 from projects import router as projects_router
 from characters import router as characters_router
@@ -56,7 +57,7 @@ from generation_outbox import initialize_outbox_schema
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("nene-ai")
-app = FastAPI(title="NENE AI Backend", version="0.13.0-scale-security-foundation")
+app = FastAPI(title="NENE AI Backend", version="0.13.0-scale-security-foundation", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 def _is_production_environment() -> bool:
@@ -84,6 +85,7 @@ def _cors_origins() -> list[str]:
     return ["*"]
 
 
+app.add_middleware(RequestBodyLimit)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -285,9 +287,9 @@ def provider_info():
     return {
         "default_strategy": "auto",
         "providers": {
-            "pixazo": {"configured": bool(PIXAZO_API_KEY), "base_url": PIXAZO_API_BASE_URL},
-            "magic-hour": {"configured": bool(MAGIC_HOUR_API_KEY), "base_url": MAGIC_HOUR_API_BASE_URL},
-            "ltx": {"configured": bool(LTX_API_KEY), "base_url": LTX_API_BASE_URL},
+            "pixazo": {"configured": bool(PIXAZO_API_KEY)},
+            "magic-hour": {"configured": bool(MAGIC_HOUR_API_KEY)},
+            "ltx": {"configured": bool(LTX_API_KEY)},
         },
         "selection_order": ["pixazo", "magic-hour", "ltx"],
         "note": "Auto routing does not retry an accepted generation on another provider.",
@@ -296,18 +298,24 @@ def provider_info():
 @app.get("/api/pricing/catalog")
 def pricing_catalog_endpoint():
     """Return the current internal provider rate card and margin assumptions."""
+    if _is_production_environment():
+        raise HTTPException(404, "Not found.")
     return {"ok": True, **pricing_catalog()}
 
 
 @app.get("/api/pricing/packages")
 def pricing_package_economics_endpoint():
     """Return planning economics for the server-owned credit packages."""
+    if _is_production_environment():
+        raise HTTPException(404, "Not found.")
     return {"ok": True, **package_economics()}
 
 
 @app.get("/api/pricing/capacity")
 def pricing_video_capacity_endpoint():
     """Return calculated credit charges and maximum video counts per package."""
+    if _is_production_environment():
+        raise HTTPException(404, "Not found.")
     return {"ok": True, **video_capacity()}
 
 
@@ -323,7 +331,10 @@ class PricingQuoteRequest(BaseModel):
 def pricing_quote_endpoint(req: PricingQuoteRequest):
     """Calculate provider cost, NENE credits, revenue value and expected margin."""
     try:
-        return {"ok": True, **pricing_quote(req.provider, req.model, req.resolution, req.duration, req.target_margin)}
+        result = pricing_quote(req.provider, req.model, req.resolution, req.duration, None if _is_production_environment() else req.target_margin)
+        if _is_production_environment():
+            return {"ok": True, "recommended_credits": result["recommended_credits"]}
+        return {"ok": True, **result}
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except ValueError as exc:
@@ -767,6 +778,8 @@ async def assemble_story(req: StoryAssembleRequest, request: Request):
 
 @app.get("/api/story-videos/{name}")
 async def story_video(name: str):
+    if _is_production_environment():
+        raise HTTPException(404, "Not found.")
     _cleanup_story_storage()
     safe = Path(name).name
     path = STORY_VIDEO_DIR / safe

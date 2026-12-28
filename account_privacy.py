@@ -140,8 +140,11 @@ async def export_account_records(owner):
         raise HTTPException(413,'This account needs a larger export. Use Privacy help to request a complete copy; no partial file was downloaded.')
     return data
 
+from security_boundaries import require_recent_auth
+
 @router.get('/account-export')
 async def account_export(request:Request,owner:str=Depends(get_authenticated_user_id)):
+    require_recent_auth(request)
     await enforce_rate_limit(request,bucket='privacy-export',limit=3,window_seconds=3600)
     if database._pool is None:raise HTTPException(503,'Account export is temporarily unavailable.')
     data=await export_account_records(owner)
@@ -202,6 +205,7 @@ async def delete_account(body:DeleteRequest,request:Request,owner:str=Depends(ge
     if database._pool is None:raise HTTPException(503,'Account deletion is temporarily unavailable.')
     prior=await database.fetch_one('SELECT id::text,status FROM privacy_deletions WHERE subject_digest=%s',(digest(owner),))
     if prior:return {'receipt_id':prior['id'],'status':prior['status']}
+    require_recent_auth(request)
     if not (await capabilities())['account_deletion_available']:
         raise HTTPException(503,'Automatic account deletion is temporarily unavailable. Use Privacy help to submit an access or deletion request. Your account has not been changed.')
     try:row=await request_deletion(owner,body.request_id,getattr(request.state,'auth_claims',{}).get('email'))

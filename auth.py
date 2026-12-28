@@ -19,6 +19,7 @@ from jwt import PyJWKClient
 from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError
 
 import database
+from security_boundaries import require_active_session
 
 
 @lru_cache(maxsize=8)
@@ -91,6 +92,7 @@ async def get_verified_user_id(request: Request) -> str:
         raise HTTPException(status_code=401, detail="The sign-in token is invalid or expired.")
 
     request.state.auth_claims = claims
+    await require_active_session(request,user_id)
     return user_id
 
 

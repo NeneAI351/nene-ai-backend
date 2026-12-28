@@ -25,6 +25,8 @@ import credit_confirmations
 from billing_policy import POLICY_VERSION, REFUND_POLICY
 from account_agreement_store import require_account_agreement
 from auth import get_authenticated_user_id
+from security_boundaries import hosted
+from support_feedback_rate_limit import enforce_rate_limit as enforce_payment_rate_limit
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
@@ -325,8 +327,20 @@ async def list_credit_packages():
             "live_payments_enabled": live_checkout_enabled()}
 
 
+async def checkout_identity(request: Request, user_id: str = Depends(get_authenticated_user_id)):
+    if hosted():
+        await enforce_payment_rate_limit(request, user_id=user_id, bucket="payment-checkout", limit=12, window_seconds=60, network_limit=120)
+    return user_id
+
+
+async def verify_identity(request: Request, user_id: str = Depends(get_authenticated_user_id)):
+    if hosted():
+        await enforce_payment_rate_limit(request, user_id=user_id, bucket="payment-verify", limit=60, window_seconds=60, network_limit=300)
+    return user_id
+
+
 @router.post("/checkout")
-async def create_checkout(req: CheckoutRequest, user_id: str = Depends(get_authenticated_user_id)):
+async def create_checkout(req: CheckoutRequest, user_id: str = Depends(checkout_identity)):
     await _require_database()
     if req.expected_mode is not None and req.expected_mode != payment_mode():
         raise HTTPException(status_code=409, detail="Payment mode changed. Refresh before starting checkout.")
@@ -382,7 +396,7 @@ async def create_checkout(req: CheckoutRequest, user_id: str = Depends(get_authe
 
 
 @router.post("/verify")
-async def verify_checkout(req: VerifyRequest, user_id: str = Depends(get_authenticated_user_id)):
+async def verify_checkout(req: VerifyRequest, user_id: str = Depends(verify_identity)):
     if not REFERENCE_RE.fullmatch(req.reference):
         raise HTTPException(status_code=400, detail="Invalid payment reference.")
     await _require_database()
