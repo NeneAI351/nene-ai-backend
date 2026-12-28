@@ -21,7 +21,18 @@ async def feedback_db(monkeypatch):
         ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS is_anonymous boolean NOT NULL DEFAULT false;
         ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until timestamptz;
         CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY,user_id uuid,factor_id uuid,aal text,not_after timestamptz);
-        CREATE TABLE IF NOT EXISTS auth.mfa_factors(id uuid PRIMARY KEY,user_id uuid,factor_type text,status text);""")
+        CREATE TABLE IF NOT EXISTS auth.mfa_factors(id uuid PRIMARY KEY,user_id uuid,factor_type text,status text);
+        CREATE SCHEMA IF NOT EXISTS nene_feedback_private;
+        CREATE OR REPLACE VIEW nene_feedback_private.owner_sessions WITH (security_barrier=true,security_invoker=false) AS
+         SELECT s.id AS session_id,s.user_id,s.factor_id::text AS factor_id,s.aal::text AS aal
+         FROM auth.sessions s JOIN auth.users a ON a.id=s.user_id
+         WHERE s.user_id='99744e93-6ef2-44a5-8e87-8f9f1f9ab532'::uuid
+          AND (s.not_after IS NULL OR s.not_after>NOW())
+          AND a.email_confirmed_at IS NOT NULL AND a.deleted_at IS NULL AND NOT a.is_anonymous
+          AND (a.banned_until IS NULL OR a.banned_until<=NOW());
+        CREATE OR REPLACE VIEW nene_feedback_private.owner_verified_factors WITH (security_barrier=true,security_invoker=false) AS
+         SELECT id AS factor_id,user_id FROM auth.mfa_factors WHERE user_id='99744e93-6ef2-44a5-8e87-8f9f1f9ab532'::uuid
+          AND factor_type='totp' AND status='verified';""")
     owner=f.OWNER_ID;reporter=str(uuid.uuid4());other=str(uuid.uuid4());sid=str(uuid.uuid4());factor=str(uuid.uuid4())
     for user in [owner,reporter,other]:
         await database.execute("INSERT INTO users(id) VALUES(%s)",(user,))
@@ -117,3 +128,26 @@ async def test_feedback_size_and_category_limits(feedback_db):
     r=await c.post(base+"feedback",json={"request_id":str(uuid.uuid4()),"category":"problem","message":"Question","screenshot":screenshot()})
     assert r.status_code==429
     assert (await c.post(base+"feedback",json={"request_id":str(uuid.uuid4()),"category":"suggestion","message":"Idea"})).status_code==200
+
+@pytest.mark.asyncio
+async def test_restricted_backend_role_has_no_auth_schema_access(feedback_db):
+    c,state,owner,reporter,other,sid,factor=feedback_db
+    # In the disposable CI database, use a separate limited login role.
+    role="nene_feedback_ci_reader"
+    await database.execute("""DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='nene_feedback_ci_reader')
+        THEN CREATE ROLE nene_feedback_ci_reader NOLOGIN; END IF; END $$;
+        REVOKE ALL ON SCHEMA auth FROM nene_feedback_ci_reader;
+        REVOKE ALL ON SCHEMA nene_feedback_private FROM PUBLIC;
+        GRANT USAGE ON SCHEMA nene_feedback_private TO nene_feedback_ci_reader;
+        GRANT SELECT ON nene_feedback_private.owner_sessions,nene_feedback_private.owner_verified_factors TO nene_feedback_ci_reader;""")
+    async with database._pool.connection() as conn:
+        async with conn.transaction():
+            await conn.execute("SET LOCAL ROLE nene_feedback_ci_reader")
+            row=await (await conn.execute("SELECT has_schema_privilege(current_user,'auth','USAGE') AS auth_access")).fetchone()
+            assert not row["auth_access"]
+            sessions=await (await conn.execute("SELECT * FROM nene_feedback_private.owner_sessions")).fetchall()
+            factors=await (await conn.execute("SELECT * FROM nene_feedback_private.owner_verified_factors")).fetchall()
+            assert len(sessions)==1 and str(sessions[0]["user_id"])==owner
+            assert set(sessions[0])=={"session_id","user_id","factor_id","aal"}
+            assert len(factors)==1 and str(factors[0]["factor_id"])==factor
+            assert set(factors[0])=={"factor_id","user_id"}
