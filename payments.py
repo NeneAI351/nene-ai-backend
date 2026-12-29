@@ -34,7 +34,11 @@ router = APIRouter(prefix="/api/payments", tags=["payments"])
 PACKAGES: dict[str, dict[str, Any]] = {
     "starter": {"amount_kobo": 500000, "credits": Decimal("400"), "label": "Starter"},
     "creator": {"amount_kobo": 1500000, "credits": Decimal("1300"), "label": "Creator"},
+    "pro": {"amount_kobo": 3500000, "credits": Decimal("3100"), "label": "Pro"},
     "studio": {"amount_kobo": 5000000, "credits": Decimal("4500"), "label": "Studio"},
+    "business": {"amount_kobo": 10000000, "credits": Decimal("9000"), "label": "Business"},
+    "business_plus": {"amount_kobo": 20000000, "credits": Decimal("18000"), "label": "Business Plus"},
+    "enterprise": {"amount_kobo": 50000000, "credits": Decimal("45000"), "label": "Enterprise"},
 }
 REFERENCE_RE = re.compile(r"^nene_[0-9a-f]{32}$")
 

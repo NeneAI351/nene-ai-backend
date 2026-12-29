@@ -220,7 +220,8 @@ async def test_native_checkout_identity_stops_before_any_rate_limit_or_order(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", [None,"card","bank","bank_transfer","ussd"])
-async def test_initialize_preserves_trusted_price_and_verifies_selected_channel(monkeypatch,method):
+@pytest.mark.parametrize("package_id,amount_kobo", [("starter",500000),("pro",3500000),("business",10000000),("business_plus",20000000),("enterprise",50000000)])
+async def test_initialize_preserves_trusted_price_and_verifies_selected_channel(monkeypatch,method,package_id,amount_kobo):
     from unittest.mock import AsyncMock, MagicMock
     from datetime import datetime, timezone
     monkeypatch.setenv("PAYSTACK_MODE","test")
@@ -239,9 +240,30 @@ async def test_initialize_preserves_trusted_price_and_verifies_selected_channel(
     factory=MagicMock()
     factory.return_value.__aenter__.return_value=client
     monkeypatch.setattr(payments.httpx,"AsyncClient",factory)
-    result=await payments.create_checkout(payments.CheckoutRequest(package_id="starter",email="owner@example.test",payment_method=method),"owner")
+    result=await payments.create_checkout(payments.CheckoutRequest(package_id=package_id,email="owner@example.test",payment_method=method),"owner")
     data=client.post.call_args.kwargs["json"]
-    assert data["amount"]==500000 and data["currency"]=="NGN"
+    assert data["amount"]==amount_kobo and data["currency"]=="NGN"
     assert data["reference"]==result["reference"]
     assert data.get("channels") == ([method] if method else None)
     assert result["mode"]=="test"
+
+def test_seven_approved_packages_are_exact_and_generation_pricing_floor_unchanged():
+    import pricing
+    expected = [
+        ("starter", 5000, 400), ("creator", 15000, 1300), ("pro", 35000, 3100),
+        ("studio", 50000, 4500), ("business", 100000, 9000),
+        ("business_plus", 200000, 18000), ("enterprise", 500000, 45000),
+    ]
+    assert [(k,v["amount_kobo"]//100,int(v["credits"])) for k,v in payments.PACKAGES.items()] == expected
+    assert [(k,v["price_ngn"],v["credits"]) for k,v in pricing.CREDIT_PACKAGES.items()] == expected
+    assert pricing.CREDIT_VALUE_NGN == 50000/4500
+
+@pytest.mark.asyncio
+async def test_checkout_public_catalog_lists_all_seven_packages_without_changing_existing_prices():
+    result = await payments.list_credit_packages()
+    assert result["currency"] == "NGN"
+    assert [(item["id"],item["amount_ngn"],int(item["credits"])) for item in result["packages"]] == [
+        ("starter",5000,400), ("creator",15000,1300), ("pro",35000,3100),
+        ("studio",50000,4500), ("business",100000,9000),
+        ("business_plus",200000,18000), ("enterprise",500000,45000),
+    ]
