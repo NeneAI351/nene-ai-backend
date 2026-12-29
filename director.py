@@ -25,14 +25,15 @@ router = APIRouter(prefix="/api/director", tags=["director"])
 # Only this closed-test account can spend its approved video grants on planning.
 DIRECTOR_TEST_CREDIT_ACCOUNT = "99744e93-6ef2-44a5-8e87-8f9f1f9ab532"
 
-# One explicitly approved 60-credit tester grant; never extend to other accounts.
+# Only these two exact owner-approved 60-credit grants are usable for testing plans.
 EZEKIEL_DIRECTOR_TEST_ACCOUNT = "a94efe31-ccdc-43b3-ab2c-57986b3065c7"
+MIRACLE_DIRECTOR_TEST_ACCOUNT = "14bbe3c9-b18b-4557-870f-d493316d68ae"
 
 async def director_available(conn, user_id: str, wallet: dict) -> Decimal:
     if str(user_id) == DIRECTOR_TEST_CREDIT_ACCOUNT:
         return await video_available(conn, user_id, wallet)
     paid = await paid_available(conn, user_id, wallet)
-    if str(user_id) != EZEKIEL_DIRECTOR_TEST_ACCOUNT:
+    if str(user_id) not in (EZEKIEL_DIRECTOR_TEST_ACCOUNT, MIRACLE_DIRECTOR_TEST_ACCOUNT):
         return paid
     # The wallet is already locked by create_plan. Only the exact paired bonus
     # qualifies. Count all reserved/captured plans since that grant conservatively.
@@ -41,9 +42,13 @@ async def director_available(conn, user_id: str, wallet: dict) -> Decimal:
          WHERE p.user_id=l.user_id AND p.created_at>=l.created_at
            AND p.billing_state IN ('reserved','captured')),0) AS used
         FROM credit_ledger l JOIN wallet_operations o USING(user_id,operation_key)
-        WHERE l.id='4f68332c-6321-4c21-8625-0338fcf0a778'::uuid
-          AND l.user_id=%s AND l.amount=60 AND l.entry_type='bonus'
-          AND l.operation_key='closed-testing:2026-12-29:three-exact-topups'
+        WHERE l.user_id=%s AND l.amount=60 AND l.entry_type='bonus'
+          AND ((l.user_id='a94efe31-ccdc-43b3-ab2c-57986b3065c7'::uuid
+                AND l.id='4f68332c-6321-4c21-8625-0338fcf0a778'::uuid
+                AND l.operation_key='closed-testing:2026-12-29:three-exact-topups')
+            OR (l.user_id='14bbe3c9-b18b-4557-870f-d493316d68ae'::uuid
+                AND l.id='a0289fe8-b869-4155-a866-e00dcf0aa4e0'::uuid
+                AND l.operation_key='closed-testing:2026-12-29:miracle-visionbee-topups'))
           AND o.operation_type='tester_bonus' AND o.amount=l.amount""",(user_id,))).fetchone()
     if not grant:
         return paid
