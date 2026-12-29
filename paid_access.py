@@ -142,11 +142,25 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
         WHERE l.user_id=%s AND l.operation_key='closed-testing:2026-12-29:never-used-reclaim'
           AND l.entry_type='tester_bonus_revocation' AND l.amount=-approved.amount
           AND o.operation_type='tester_bonus_revocation' AND o.amount=approved.amount
+    ), partial_tester_reclaims AS (
+        -- Owner-approved partial revocations preserve the 142 already spent
+        -- from each 284 grant, while excluding the other 142 permanently.
+        SELECT approved.owner_id,approved.grant_id,142::numeric AS amount
+        FROM (VALUES
+            ('35646eeb-5fab-4b71-8be0-7cb0a41f9654'::uuid,'364224a4-5e7f-4cac-8cb3-40079b5a719c'::uuid,'8a57b67b-090a-4300-a4de-8eef87cd64fd'::uuid,'f0813fb4-ec6b-48b4-ba58-6e16cf4c4a52'::uuid),
+            ('d1fa795c-3488-48c5-81fc-5c54ce2d822d'::uuid,'a0999a8f-7b6a-43f9-aa47-813df0323040'::uuid,'59c09caf-8d92-4840-a782-87cd551ab9cf'::uuid,'2e0ca28d-9285-4a5e-b7e3-d1830d387182'::uuid)
+        ) approved(owner_id,grant_id,debit_id,operation_id)
+        JOIN credit_ledger l ON l.id=approved.debit_id AND l.user_id=approved.owner_id
+        JOIN wallet_operations o ON o.id=approved.operation_id AND o.user_id=l.user_id AND o.operation_key=l.operation_key
+        WHERE l.operation_key='closed-testing:2026-12-29:wonderful-uche-unused-142-reclaim'
+          AND l.entry_type='tester_bonus_revocation' AND l.amount=-142
+          AND o.operation_type='tester_bonus_revocation' AND o.amount=142
     ), periods AS (
-        SELECT user_id,created_at,SUM(amount) AS amount,
+        SELECT t.user_id,t.created_at,SUM(GREATEST(0,t.amount-COALESCE(partial.amount,0))) AS amount,
                LEAD(created_at) OVER (ORDER BY created_at) AS next_grant
-        FROM tester t WHERE NOT EXISTS (SELECT 1 FROM revoked_tester v WHERE v.owner_id=t.user_id AND v.grant_id=t.id)
-        GROUP BY user_id,created_at
+        FROM tester t LEFT JOIN partial_tester_reclaims partial ON partial.owner_id=t.user_id AND partial.grant_id=t.id
+        WHERE NOT EXISTS (SELECT 1 FROM revoked_tester v WHERE v.owner_id=t.user_id AND v.grant_id=t.id)
+        GROUP BY t.user_id,t.created_at
     )
     SELECT purchased,COALESCE(t.amount,0) AS granted,
         COALESCE((
