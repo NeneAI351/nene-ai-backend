@@ -25,6 +25,32 @@ router = APIRouter(prefix="/api/director", tags=["director"])
 # Only this closed-test account can spend its approved video grants on planning.
 DIRECTOR_TEST_CREDIT_ACCOUNT = "99744e93-6ef2-44a5-8e87-8f9f1f9ab532"
 
+# One explicitly approved 60-credit tester grant; never extend to other accounts.
+EZEKIEL_DIRECTOR_TEST_ACCOUNT = "a94efe31-ccdc-43b3-ab2c-57986b3065c7"
+
+async def director_available(conn, user_id: str, wallet: dict) -> Decimal:
+    if str(user_id) == DIRECTOR_TEST_CREDIT_ACCOUNT:
+        return await video_available(conn, user_id, wallet)
+    paid = await paid_available(conn, user_id, wallet)
+    if str(user_id) != EZEKIEL_DIRECTOR_TEST_ACCOUNT:
+        return paid
+    # The wallet is already locked by create_plan. Only the exact paired bonus
+    # qualifies. Count all reserved/captured plans since that grant conservatively.
+    grant = await (await conn.execute("""SELECT l.amount,
+        COALESCE((SELECT SUM(p.credit_cost) FROM director_plans p
+         WHERE p.user_id=l.user_id AND p.created_at>=l.created_at
+           AND p.billing_state IN ('reserved','captured')),0) AS used
+        FROM credit_ledger l JOIN wallet_operations o USING(user_id,operation_key)
+        WHERE l.id='4f68332c-6321-4c21-8625-0338fcf0a778'::uuid
+          AND l.user_id=%s AND l.amount=60 AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-29:three-exact-topups'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount""",(user_id,))).fetchone()
+    if not grant:
+        return paid
+    remaining = max(Decimal("0"), Decimal(grant["amount"]) - Decimal(grant["used"]))
+    eligible = await video_available(conn, user_id, wallet)
+    return paid + min(remaining, max(Decimal("0"), eligible - paid))
+
 class Brief(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     idea: str = Field(min_length=10, max_length=6000)
@@ -230,8 +256,7 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
                 raise HTTPException(503, "Paid planning pricing is not configured.")
             await conn.execute("INSERT INTO wallets(user_id) VALUES (%s) ON CONFLICT(user_id) DO NOTHING", (user_id,))
             wallet = await (await conn.execute("SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE", (user_id,))).fetchone()
-            balance_for_plan = video_available if str(user_id) == DIRECTOR_TEST_CREDIT_ACCOUNT else paid_available
-            if await balance_for_plan(conn, user_id, wallet) < amount:
+            if await director_available(conn, user_id, wallet) < amount:
                 raise HTTPException(402, "Insufficient paid credits. Purchase credits before creating a plan.")
             row = await (await conn.execute("""INSERT INTO director_plans
                 (id,user_id,request_key,request_hash,brief,status,credit_cost,billing_state) VALUES (%s,%s,%s,%s,%s::jsonb,'pending',%s,'reserved')
