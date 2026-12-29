@@ -328,3 +328,39 @@ async def test_dec29_miracle_visionbee_topups_are_strictly_owner_bound(paid_db,f
     finally:
         if owner != paid_db:
             await database.execute('DELETE FROM users WHERE id=%s',(owner,))
+
+
+DEC29_ZION_GRANTS = [
+    ('e9e20683-8830-439a-a416-187650950b0f','f78c557e-3b25-4a42-bf99-eaea31b100ad',60),
+]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fixture', DEC29_ZION_GRANTS)
+@pytest.mark.parametrize('case', ['approved','wrong_account','wrong_id','wrong_amount','wrong_campaign','missing_operation','wrong_operation_amount'])
+async def test_dec29_zion_topup_is_strictly_owner_bound(paid_db,fixture,case):
+    from wallet import get_paid_wallet
+    approved_owner,approved_id,approved_amount=fixture
+    owner=paid_db if case=='wrong_account' else approved_owner
+    if owner != paid_db:
+        await database.execute('INSERT INTO users(id) VALUES (%s)',(owner,))
+    try:
+        ledger_id=str(uuid.uuid4()) if case=='wrong_id' else approved_id
+        amount=approved_amount-1 if case=='wrong_amount' else approved_amount
+        key='unapproved:dec29' if case=='wrong_campaign' else 'closed-testing:2026-12-29:zion-exact-60-topup'
+        await wallet_store.ensure_wallet(owner)
+        await database.execute('UPDATE wallets SET available_credits=%s,lifetime_bonus=%s WHERE user_id=%s',(amount,amount,owner))
+        await database.execute("""
+            INSERT INTO credit_ledger (id,user_id,entry_type,amount,balance_after,operation_key)
+            VALUES (%s,%s,'bonus',%s,%s,%s)
+        """,(ledger_id,owner,amount,amount,key))
+        if case!='missing_operation':
+            await database.execute("""
+                INSERT INTO wallet_operations (id,user_id,operation_key,operation_type,amount)
+                VALUES (%s,%s,%s,'tester_bonus',%s)
+            """,(str(uuid.uuid4()),owner,key,amount+1 if case=='wrong_operation_amount' else amount))
+        balance=await get_paid_wallet(owner)
+        assert Decimal(balance['video_available_credits']) == (Decimal(approved_amount) if case=='approved' else Decimal(0))
+        assert Decimal(balance['paid_available_credits']) == 0
+    finally:
+        if owner != paid_db:
+            await database.execute('DELETE FROM users WHERE id=%s',(owner,))
