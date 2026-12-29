@@ -676,3 +676,39 @@ async def test_dec29_ezekiel_additional_30_credit_grant_is_strictly_owner_bound(
     finally:
         if owner != paid_db:
             await database.execute('DELETE FROM users WHERE id=%s',(owner,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['approved','wrong_account','wrong_id','wrong_amount','wrong_campaign','missing_operation','wrong_operation_amount','wrong_operation_id'])
+
+@pytest.mark.parametrize('fixture', [
+    ('b7983f99-6c54-43e6-abad-a09e66d7cea5','4939e437-3058-4191-ba21-db6a2cb1cd98','ce1829ac-35c6-4f7d-9fba-1ce2fa381660',237),
+    ('b56b9b29-79e4-43fd-8057-89617e185571','14e6ab99-d5a7-4ee6-939a-cc40a64b9e67','6bc1d3a0-f31f-45b4-b413-60210173f5be',142),
+])
+async def test_dec29_cedgoddy_precious_exact_grants_are_strictly_owner_bound(paid_db,case,fixture):
+    from wallet import get_paid_wallet
+    approved_owner,approved_id,approved_op,approved_amount=fixture
+    owner=paid_db if case=='wrong_account' else approved_owner
+    if owner != paid_db:
+        await database.execute('INSERT INTO users(id) VALUES (%s)',(owner,))
+    try:
+        ledger_id=str(uuid.uuid4()) if case=='wrong_id' else approved_id
+        amount=approved_amount-1 if case=='wrong_amount' else approved_amount
+        key='unapproved:dec29:cedgoddy-precious' if case=='wrong_campaign' else 'closed-testing:2026-12-29:cedgoddy-precious-exact-topups'
+        await wallet_store.ensure_wallet(owner)
+        await database.execute('UPDATE wallets SET available_credits=%s,lifetime_bonus=%s WHERE user_id=%s',(amount,amount,owner))
+        await database.execute("""
+            INSERT INTO credit_ledger (id,user_id,entry_type,amount,balance_after,operation_key)
+            VALUES (%s,%s,'bonus',%s,%s,%s)
+        """,(ledger_id,owner,amount,amount,key))
+        if case!='missing_operation':
+            await database.execute("""
+                INSERT INTO wallet_operations (id,user_id,operation_key,operation_type,amount)
+                VALUES (%s,%s,%s,'tester_bonus',%s)
+            """,(str(uuid.uuid4()) if case=='wrong_operation_id' else approved_op,owner,key,amount+1 if case=='wrong_operation_amount' else amount))
+        balance=await get_paid_wallet(owner)
+        assert Decimal(balance['video_available_credits']) == (Decimal(approved_amount) if case=='approved' else Decimal(0))
+        assert Decimal(balance['paid_available_credits']) == 0
+    finally:
+        if owner != paid_db:
+            await database.execute('DELETE FROM users WHERE id=%s',(owner,))
