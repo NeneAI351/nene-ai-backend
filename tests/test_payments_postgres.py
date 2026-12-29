@@ -282,3 +282,70 @@ async def test_postgres_enterprise_payment_credits_exactly_once_and_rejects_wron
     assert Decimal(wallet["available_credits"]) == Decimal("45000")
     assert Decimal(wallet["lifetime_purchased"]) == Decimal("45000")
     assert len(ledger)==1 and Decimal(ledger[0]["amount"])==Decimal("45000")
+
+async def test_reconcile_background_claims_once_and_credits_paid_order(payment_db,monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setenv("PAYSTACK_MODE","test")
+    reference=await create_order(payment_db)
+    async with database._pool.connection() as conn:
+        await conn.execute("UPDATE payment_orders SET updated_at=NOW()-INTERVAL '3 minutes' WHERE reference=%s",(reference,))
+    a,b=await asyncio.gather(payments.claim_reconciliation_batch(),payments.claim_reconciliation_batch())
+    claimed=[r for r in a+b if r["reference"]==reference]
+    assert len(claimed)==1
+    monkeypatch.setattr(payments,"_paystack_get",AsyncMock(return_value=successful_transaction(reference,transaction_id=123456780)))
+    await payments.reconcile_order(claimed[0])
+    await payments.reconcile_order(claimed[0])
+    wallet,ledger=await wallet_snapshot(payment_db)
+    assert wallet["available_credits"]==Decimal(400)
+    assert len(ledger)==1
+    receipt=await payments.payment_receipt(reference,payment_db)
+    assert receipt["credits"]=="400.00"
+    with pytest.raises(HTTPException) as exc:
+        await payments.payment_receipt(reference,str(uuid.uuid4()))
+    assert exc.value.status_code==404
+
+
+async def test_reconciliation_marks_abandoned_without_credit_and_accepts_late_success(payment_db,monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setenv("PAYSTACK_MODE","test")
+    reference=await create_order(payment_db)
+    order=await database.fetch_one("SELECT reference,mode,status,amount_kobo,currency FROM payment_orders WHERE reference=%s",(reference,))
+    tx=successful_transaction(reference,transaction_id=123456781)
+    monkeypatch.setattr(payments,"_paystack_get",AsyncMock(return_value={**tx,"status":"abandoned"}))
+    assert (await payments.reconcile_order(order))["credited"] is False
+    assert (await database.fetch_one("SELECT status FROM payment_orders WHERE reference=%s",(reference,)))["status"]=="abandoned"
+    assert (await wallet_snapshot(payment_db))[1]==[]
+    await payments._fulfill_verified_transaction(tx)
+    await payments.reconcile_order(order)
+    assert (await database.fetch_one("SELECT status FROM payment_orders WHERE reference=%s",(reference,)))["status"]=="success"
+    assert len((await wallet_snapshot(payment_db))[1])==1
+    recent=await payments.recent_payments(payment_db)
+    assert recent["orders"][0]["reference"]==reference
+    assert recent["orders"][0]["authorization_url"] is None
+    assert await payments.recent_payments(str(uuid.uuid4()))=={"ok":True,"orders":[]}
+
+
+async def test_checkout_idempotency_survives_lost_response(payment_db,monkeypatch):
+    from unittest.mock import AsyncMock,MagicMock
+    from datetime import datetime,timezone
+    monkeypatch.setenv("PAYSTACK_MODE","test")
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY","sk_test_fixture_only")
+    monkeypatch.setattr(payments,"require_account_agreement",AsyncMock(return_value={"refund_policy_version":"fixture","accepted_at":datetime.now(timezone.utc)}))
+    client=MagicMock()
+    response=MagicMock()
+    response.json.return_value={"status":True,"data":{"authorization_url":"https://checkout.paystack.com/fixture","access_code":"fixture"}}
+    client.post=AsyncMock(return_value=response)
+    factory=MagicMock()
+    factory.return_value.__aenter__.return_value=client
+    monkeypatch.setattr(payments.httpx,"AsyncClient",factory)
+    req=payments.CheckoutRequest(package_id="starter",email="owner@example.test",checkout_key=uuid.uuid4())
+    first=await payments.create_checkout(req,payment_db)
+    retry=await payments.create_checkout(req,payment_db)
+    assert first["reference"]==retry["reference"]
+    assert first["authorization_url"]==retry["authorization_url"]
+    assert client.post.await_count==1
+    assert client.post.call_args.kwargs["json"]["callback_url"]=="https://neneai.app/credits.html"
+    with pytest.raises(HTTPException) as error:
+        await payments.create_checkout(req.model_copy(update={"package_id":"creator"}),payment_db)
+    assert error.value.status_code==409
+    assert client.post.await_count==1
