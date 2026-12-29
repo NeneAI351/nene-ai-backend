@@ -128,3 +128,40 @@ async def test_old_price_requires_new_confirmation(api, monkeypatch, enabled):
         response=await c.post('/api/director/plans',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
     assert response.status_code==409
     assert 'No credits were charged' in response.json()['detail']
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("total,owned,expected",[(9999,9,402),(10000,0,429),(0,10,429)])
+async def test_director_uses_account_window_and_daily_ceilings(api,monkeypatch,enabled,total,owned,expected):
+    from contextlib import asynccontextmanager
+    api.dependency_overrides[director.get_authenticated_user_id]=lambda:USER
+    monkeypatch.setattr(director.database,'fetch_one',AsyncMock(return_value=None))
+    limiter=AsyncMock()
+    monkeypatch.setattr(director,'enforce_rate_limit',limiter)
+    provider=AsyncMock(side_effect=AssertionError('No provider submission'))
+    monkeypatch.setattr(director,'generate_plan',provider)
+    agreement=AsyncMock(side_effect=HTTPException(402,'Test stops before billing'))
+    monkeypatch.setattr(director,'require_account_agreement',agreement)
+    class FakeConnection:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+        async def execute(self,sql,args=()):
+            assert "pg_advisory_xact_lock" in sql or "count(*)" in sql
+            if "count(*)" in sql:
+                assert args == (USER,)
+                return self
+        async def fetchone(self):
+            return {"total":total,"owned":owned}
+    class FakePool:
+        @asynccontextmanager
+        async def connection(self):
+            yield FakeConnection()
+    monkeypatch.setattr(director.database,'_pool',FakePool())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),base_url='http://test') as c:
+        response=await c.post('/api/director/plans?billing_policy=response-v1&reviewed_credits=10',json=BRIEF,headers={'Idempotency-Key':str(uuid.uuid4())})
+    assert response.status_code==expected
+    assert limiter.await_count==1
+    assert limiter.call_args.kwargs==dict(bucket="director-create-account",limit=10,window_seconds=30,authenticated_user_id=USER)
+    assert agreement.await_count==(1 if expected==402 else 0)
+    provider.assert_not_awaited()
