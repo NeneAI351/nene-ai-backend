@@ -148,6 +148,14 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND l.id='d475105b-6480-4191-a4d5-e76ff1a37db2'::uuid AND l.amount=30 AND l.entry_type='bonus'
           AND l.operation_key='closed-testing:2026-12-29:victor-exact-30-topup'
           AND o.id='8a7537b0-b834-4191-993a-2871a44d04fa'::uuid AND o.operation_type='tester_bonus' AND o.amount=l.amount
+        UNION ALL
+        -- December 29: exact additional owner-approved 30-credit Ezekiel top-up.
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
+        JOIN wallet_operations o USING (user_id,operation_key)
+        WHERE l.user_id=%s AND l.user_id='a94efe31-ccdc-43b3-ab2c-57986b3065c7'::uuid
+          AND l.id='80ddfbe3-ea60-4191-aca9-05c3d617ff62'::uuid AND l.amount=30 AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-29:ezekiel-exact-30-topup'
+          AND o.id='dfa59fac-4f68-4b17-9a30-720f936c28bf'::uuid AND o.operation_type='tester_bonus' AND o.amount=l.amount
     ), revoked_tester AS (
         -- Owner-approved exact unused-credit revocations, paired and immutable.
         -- Suppress only the original grant records reclaimed on Dec 29;
@@ -201,7 +209,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND l.metadata->>'tester_eligible'='true' AND l.amount<0
         ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
+        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
