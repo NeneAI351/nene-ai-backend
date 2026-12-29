@@ -133,12 +133,12 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND l.operation_key='closed-testing:2026-12-29:visionbee-exact-20-director'
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
         UNION ALL
-        -- December 29: exact additional owner-approved 231-credit Zion top-up.
+        -- December 29: exact additional owner-approved 177-credit Zion top-up.
         SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         WHERE l.user_id=%s AND l.user_id='e9e20683-8830-439a-a416-187650950b0f'::uuid
-          AND l.id='484ad7b3-4f1b-4825-a12a-815bbc599177'::uuid AND l.amount=231 AND l.entry_type='bonus'
-          AND l.operation_key='closed-testing:2026-12-29:zion-exact-231-topup'
+          AND l.id='484ad7b3-4f1b-4825-a12a-815bbc599177'::uuid AND l.amount=177 AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-29:zion-exact-177-topup'
           AND o.id='30975129-78e5-42d8-80cc-46fb302f4b52'::uuid AND o.operation_type='tester_bonus' AND o.amount=l.amount
     ), revoked_tester AS (
         -- Owner-approved exact unused-credit revocations, paired and immutable.
