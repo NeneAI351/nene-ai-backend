@@ -18,7 +18,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND p.mode='live' AND p.status='success'
           AND p.provider_transaction_id IS NOT NULL AND p.paid_at IS NOT NULL
     ), tester AS (
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         WHERE l.user_id=%s
           AND ((l.operation_key='closed-testing:2026-12:two-videos' AND l.amount=284)
@@ -27,7 +27,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND o.amount=l.amount
         UNION ALL
         -- Existing owner-approved video grants. Match immutable ledger IDs and amounts.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN (VALUES
             ('e84caaef-b47d-4f45-ab3a-03077a60807e'::uuid,400),
             ('e5d86cfa-b832-45d5-8896-99efaa7ae708'::uuid,500),
@@ -39,7 +39,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
         UNION ALL
         -- December 28: exact owner-approved top-ups for one six-second video each.
         -- Match immutable ledger ID, amount, campaign, and paired wallet operation.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         JOIN (VALUES
             ('50fe4df5-07d1-40e0-8384-34acb96bd4f0'::uuid,142),
@@ -64,7 +64,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
         UNION ALL
         -- December 28: owner-approved one-time 106-credit top-up, owner account only.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         WHERE l.user_id=%s AND l.user_id='99744e93-6ef2-44a5-8e87-8f9f1f9ab532'::uuid
           AND l.id='027c1ea4-990b-4253-8941-38db565e33c3'::uuid
@@ -73,7 +73,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
         UNION ALL
         -- December 29: three exact owner-approved tester top-ups.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         JOIN (VALUES
             ('9cd1258b-e84e-482d-9756-e54c44a75242'::uuid,'85ed16c0-8eb4-4d9a-b495-34888a11ce3c'::uuid,142),
@@ -86,7 +86,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
         UNION ALL
         -- December 29: two additional exact owner-approved tester top-ups.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         JOIN (VALUES
             ('a0289fe8-b869-4155-a866-e00dcf0aa4e0'::uuid,'14bbe3c9-b18b-4557-870f-d493316d68ae'::uuid,60),
@@ -98,7 +98,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
         UNION ALL
         -- December 29: one exact owner-approved 60-credit Zion top-up.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         WHERE l.user_id=%s AND l.user_id='e9e20683-8830-439a-a416-187650950b0f'::uuid
           AND l.id='f78c557e-3b25-4a42-bf99-eaea31b100ad'::uuid AND l.amount=60 AND l.entry_type='bonus'
@@ -106,16 +106,35 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
         UNION ALL
         -- December 29: one exact owner-approved 237-credit Michael top-up.
-        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
         WHERE l.user_id=%s AND l.user_id='a0ad8a4a-7f5b-4484-9cb3-755c96f442ea'::uuid
           AND l.id='b0794c37-8988-4191-a9b4-7a877a26b3b1'::uuid AND l.amount=237 AND l.entry_type='bonus'
           AND l.operation_key='closed-testing:2026-12-29:michael-exact-237-topup'
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
+    ), revoked_tester AS (
+        -- Owner-approved exact unused-credit revocations, paired and immutable.
+        -- Suppress only the original grant records reclaimed on Dec 29;
+        -- later legitimate testing grants or paid purchases remain eligible.
+        SELECT approved.owner_id,approved.grant_id
+        FROM (VALUES
+            ('59f84afe-8d9c-4cde-9938-c8b5037e6e78'::uuid,'4c75e75e-9291-4579-8497-7dfd4daa5c1a'::uuid,'a2a43ac8-2647-4b27-b8ce-fbad51e08ef0'::uuid,284,'f84a9b94-e6f8-45d0-8133-0745aaaf307e'::uuid),
+            ('34a70545-201d-4387-bcaf-f762e60d9775'::uuid,'2e3d9232-688d-4ad6-a7d2-729dc2538671'::uuid,'e426443e-eb82-4309-8344-491e47a5fd51'::uuid,142,'97cef9f4-6d88-46ed-ab68-efc9a865409f'::uuid),
+            ('34a70545-201d-4387-bcaf-f762e60d9775'::uuid,'2e3d9232-688d-4ad6-a7d2-729dc2538671'::uuid,'e426443e-eb82-4309-8344-491e47a5fd51'::uuid,142,'92cc41a0-b62e-41ae-b2bd-471bf7bc7a1e'::uuid),
+            ('4242e418-dcf3-464b-bc2c-4fb5e12f2e45'::uuid,'c20c5b9d-80c5-4f2b-a244-a6eebe6b95a4'::uuid,'f3d1d076-dd32-4e13-abaa-52f3e183addc'::uuid,284,'97b54fa8-839c-4be5-b187-0bb0e3ef7f6e'::uuid),
+            ('ed57561c-b27e-47c6-9d0c-fa45766d1bc8'::uuid,'af30f222-f287-44ff-a262-a38e83badd2a'::uuid,'cc1cf457-c107-41c7-8fd2-26b7373a0ef4'::uuid,284,'59997137-a109-4213-82c7-49bd9474f090'::uuid),
+            ('8500835b-e65b-4c95-bdd8-bb8ed440fa99'::uuid,'cff0a203-388a-4bd8-b5b5-30a9b3bc8d2f'::uuid,'8233d83d-7272-407a-baf4-fdba1a08a341'::uuid,284,'9893afed-40bf-420f-ac44-7d5accb94ff0'::uuid)
+        ) approved(owner_id,debit_id,operation_id,amount,grant_id)
+        JOIN credit_ledger l ON l.id=approved.debit_id AND l.user_id=approved.owner_id
+        JOIN wallet_operations o ON o.id=approved.operation_id AND o.user_id=l.user_id AND o.operation_key=l.operation_key
+        WHERE l.user_id=%s AND l.operation_key='closed-testing:2026-12-29:never-used-reclaim'
+          AND l.entry_type='tester_bonus_revocation' AND l.amount=-approved.amount
+          AND o.operation_type='tester_bonus_revocation' AND o.amount=approved.amount
     ), periods AS (
         SELECT user_id,created_at,SUM(amount) AS amount,
                LEAD(created_at) OVER (ORDER BY created_at) AS next_grant
-        FROM tester GROUP BY user_id,created_at
+        FROM tester t WHERE NOT EXISTS (SELECT 1 FROM revoked_tester v WHERE v.owner_id=t.user_id AND v.grant_id=t.id)
+        GROUP BY user_id,created_at
     )
     SELECT purchased,COALESCE(t.amount,0) AS granted,
         COALESCE((
@@ -132,7 +151,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND l.metadata->>'tester_eligible'='true' AND l.amount<0
         ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
+        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']

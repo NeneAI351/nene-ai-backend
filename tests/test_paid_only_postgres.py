@@ -400,3 +400,52 @@ async def test_dec29_michael_topup_is_strictly_owner_bound(paid_db,fixture,case)
     finally:
         if owner != paid_db:
             await database.execute('DELETE FROM users WHERE id=%s',(owner,))
+
+
+# Each revoked ledger ID is fixed to its owner and paired debit. A later
+# legitimate paid or gifted balance must not reactivate the old bonus.
+DEC29_RECLAIMS = [
+    ("59f84afe-8d9c-4cde-9938-c8b5037e6e78","4c75e75e-9291-4579-8497-7dfd4daa5c1a","a2a43ac8-2647-4b27-b8ce-fbad51e08ef0",284,[("f84a9b94-e6f8-45d0-8133-0745aaaf307e",284,"closed-testing:2026-12:two-videos")]),
+    ("34a70545-201d-4387-bcaf-f762e60d9775","2e3d9232-688d-4ad6-a7d2-729dc2538671","e426443e-eb82-4309-8344-491e47a5fd51",142,[("97cef9f4-6d88-46ed-ab68-efc9a865409f",90,"closed-testing:2026-12-26:three-photo-edits"),("92cc41a0-b62e-41ae-b2bd-471bf7bc7a1e",52,"closed-testing:2026-12-28:one-six-second-video")]),
+    ("4242e418-dcf3-464b-bc2c-4fb5e12f2e45","c20c5b9d-80c5-4f2b-a244-a6eebe6b95a4","f3d1d076-dd32-4e13-abaa-52f3e183addc",284,[("97b54fa8-839c-4be5-b187-0bb0e3ef7f6e",284,"closed-testing:2026-12:two-videos")]),
+    ("ed57561c-b27e-47c6-9d0c-fa45766d1bc8","af30f222-f287-44ff-a262-a38e83badd2a","cc1cf457-c107-41c7-8fd2-26b7373a0ef4",284,[("59997137-a109-4213-82c7-49bd9474f090",284,"closed-testing:2026-12:two-videos")]),
+    ("8500835b-e65b-4c95-bdd8-bb8ed440fa99","cff0a203-388a-4bd8-b5b5-30a9b3bc8d2f","8233d83d-7272-407a-baf4-fdba1a08a341",284,[("9893afed-40bf-420f-ac44-7d5accb94ff0",284,"closed-testing:2026-12:two-videos")]),
+]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fixture', DEC29_RECLAIMS)
+@pytest.mark.parametrize('case', ['exact','wrong_debit','wrong_pair','wrong_amount','wrong_campaign','missing_operation'])
+async def test_never_used_reclaims_do_not_resurface_old_grants(paid_db,fixture,case):
+    from wallet import get_paid_wallet
+    owner,debit_id,operation_id,amount,grants=fixture
+    await database.execute('INSERT INTO users(id) VALUES (%s)',(owner,))
+    try:
+        await fund_paid(owner,'40')
+        await database.execute('UPDATE wallets SET available_credits=90,lifetime_bonus=50 WHERE user_id=%s',(owner,))
+        for grant_id,grant_amount,grant_key in grants:
+            await database.execute("""
+                INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+                VALUES (%s,%s,'bonus',%s,%s,%s)
+            """,(grant_id,owner,grant_amount,40+grant_amount,grant_key))
+            await database.execute("""
+                INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+                VALUES (%s,%s,%s,'tester_bonus',%s)
+            """,(str(uuid.uuid4()),owner,grant_key,grant_amount))
+        debit=str(uuid.uuid4()) if case=='wrong_debit' else debit_id
+        operation=str(uuid.uuid4()) if case=='wrong_pair' else operation_id
+        key='unapproved:reclaim' if case=='wrong_campaign' else 'closed-testing:2026-12-29:never-used-reclaim'
+        revoke_amount=amount-1 if case=='wrong_amount' else amount
+        await database.execute("""
+            INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+            VALUES (%s,%s,'tester_bonus_revocation',%s,40,%s)
+        """,(debit,owner,-revoke_amount,key))
+        if case!='missing_operation':
+            await database.execute("""
+                INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+                VALUES (%s,%s,%s,'tester_bonus_revocation',%s)
+            """,(operation,owner,key,revoke_amount))
+        balance=await get_paid_wallet(owner)
+        assert Decimal(balance['paid_available_credits'])==40
+        assert Decimal(balance['video_available_credits'])==(40 if case=='exact' else 90)
+    finally:
+        await database.execute('DELETE FROM users WHERE id=%s',(owner,))
