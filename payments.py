@@ -149,6 +149,7 @@ class CheckoutRequest(BaseModel):
     package_id: str = Field(min_length=1, max_length=40)
     email: str = Field(min_length=5, max_length=254)
     expected_mode: Literal["test", "live"] | None = None
+    payment_method: Literal["card", "bank", "bank_transfer", "ussd"] | None = None
 
 
 class VerifyRequest(BaseModel):
@@ -327,7 +328,16 @@ async def list_credit_packages():
             "live_payments_enabled": live_checkout_enabled()}
 
 
+def is_play_payment_surface(user_agent: str, referer: str) -> bool:
+    """Block new sales in recognized Play app clients; never block reconciliation."""
+    return bool(re.match(r"^android-app://com\.neneai\.app(?:\.internal)?(?:/|$)", referer, re.I)
+                or (re.search(r"android", user_agent, re.I)
+                    and re.search(r";\s*wv\)|\bneneaiandroid\b", user_agent, re.I)))
+
+
 async def checkout_identity(request: Request, user_id: str = Depends(get_authenticated_user_id)):
+    if is_play_payment_surface(request.headers.get("user-agent", ""), request.headers.get("referer", "")):
+        raise HTTPException(status_code=403, detail="New purchases are not available in this app.")
     if hosted():
         await enforce_payment_rate_limit(request, user_id=user_id, bucket="payment-checkout", limit=12, window_seconds=60, network_limit=120)
     return user_id
@@ -371,6 +381,7 @@ async def create_checkout(req: CheckoutRequest, user_id: str = Depends(checkout_
                          "Content-Type": "application/json"},
                 json={"email": req.email.strip(), "amount": package["amount_kobo"],
                       "currency": "NGN", "reference": reference,
+                      **({"channels": [req.payment_method]} if req.payment_method else {}),
                       "metadata": {"nene_user_id": user_id, "package_id": req.package_id}},
             )
         response.raise_for_status()

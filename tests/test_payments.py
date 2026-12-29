@@ -190,3 +190,58 @@ async def test_test_checkout_refuses_server_switch_to_live_before_any_provider_r
         await payments.create_checkout(payments.CheckoutRequest(package_id='starter', email='buyer@example.test', expected_mode='test'), 'owner')
     assert error.value.status_code == 409
     provider.assert_not_called()
+
+@pytest.mark.parametrize("method", ["card", "bank", "bank_transfer", "ussd"])
+def test_checkout_payment_method_is_allowlisted(method):
+    req = payments.CheckoutRequest(package_id="starter", email="customer@example.test", payment_method=method)
+    assert req.payment_method == method
+
+def test_checkout_refuses_unknown_client_payment_method():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        payments.CheckoutRequest(package_id="starter", email="customer@example.test", payment_method="arbitrary")
+
+def test_play_webview_payment_surface_detection():
+    assert payments.is_play_payment_surface("Mozilla/5.0 (Linux; Android 16; Phone; wv) AppleWebKit/537.36 Version/4.0 Chrome/140 Mobile Safari/537.36", "")
+    assert payments.is_play_payment_surface("Mozilla/5.0 Android Chrome", "android-app://com.neneai.app/")
+    assert not payments.is_play_payment_surface("Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36", "https://neneai.app/")
+    assert not payments.is_play_payment_surface("Mozilla/5.0 Chrome/140", "")
+
+@pytest.mark.asyncio
+async def test_native_checkout_identity_stops_before_any_rate_limit_or_order(monkeypatch):
+    from starlette.requests import Request
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Must not reach rate limiter")
+    monkeypatch.setattr(payments, "enforce_payment_rate_limit", unexpected)
+    req = Request({"type": "http", "headers": [(b"user-agent", b"Android; wv)")]})
+    with pytest.raises(HTTPException) as exc:
+        await payments.checkout_identity(req, "owner")
+    assert exc.value.status_code == 403
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", [None,"card","bank","bank_transfer","ussd"])
+async def test_initialize_preserves_trusted_price_and_verifies_selected_channel(monkeypatch,method):
+    from unittest.mock import AsyncMock, MagicMock
+    from datetime import datetime, timezone
+    monkeypatch.setenv("PAYSTACK_MODE","test")
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY","sk_test_fixture_only")
+    monkeypatch.setattr(payments,"_require_database",AsyncMock())
+    monkeypatch.setattr(payments,"require_account_agreement",AsyncMock(return_value={"refund_policy_version":"fixture","accepted_at":datetime.now(timezone.utc)}))
+    conn=MagicMock()
+    conn.execute=AsyncMock()
+    pool=MagicMock()
+    pool.connection.return_value.__aenter__.return_value=conn
+    monkeypatch.setattr(payments.database,"_pool",pool)
+    client=MagicMock()
+    response=MagicMock()
+    response.json.return_value={"status":True,"data":{"authorization_url":"https://checkout.paystack.com/fixture","access_code":"fixture"}}
+    client.post=AsyncMock(return_value=response)
+    factory=MagicMock()
+    factory.return_value.__aenter__.return_value=client
+    monkeypatch.setattr(payments.httpx,"AsyncClient",factory)
+    result=await payments.create_checkout(payments.CheckoutRequest(package_id="starter",email="owner@example.test",payment_method=method),"owner")
+    data=client.post.call_args.kwargs["json"]
+    assert data["amount"]==500000 and data["currency"]=="NGN"
+    assert data["reference"]==result["reference"]
+    assert data.get("channels") == ([method] if method else None)
+    assert result["mode"]=="test"
