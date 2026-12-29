@@ -449,3 +449,47 @@ async def test_never_used_reclaims_do_not_resurface_old_grants(paid_db,fixture,c
         assert Decimal(balance['video_available_credits'])==(40 if case=='exact' else 90)
     finally:
         await database.execute('DELETE FROM users WHERE id=%s',(owner,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case',['exact','wrong_owner','wrong_purchase_id','wrong_ledger_id','wrong_debit','wrong_operation','wrong_amount','missing_operation'])
+async def test_cancelled_owner_funded_purchase_cannot_reactivate_bonus(paid_db,case):
+    from wallet import get_paid_wallet
+    owner=paid_db if case=='wrong_owner' else '59f84afe-8d9c-4cde-9938-c8b5037e6e78'
+    if owner!=paid_db:
+        await database.execute('INSERT INTO users(id) VALUES (%s)',(owner,))
+    try:
+        # A later genuine purchase remains valid; a raw nonapproved bonus is not paid.
+        await fund_paid(owner,'40')
+        await database.execute('UPDATE wallets SET available_credits=90,lifetime_purchased=440,lifetime_bonus=50 WHERE user_id=%s',(owner,))
+        purchase_id=str(uuid.uuid4()) if case=='wrong_purchase_id' else 'b37c4feb-e118-4cd6-a5e2-17c95074eb71'
+        ledger_id=str(uuid.uuid4()) if case=='wrong_ledger_id' else '50135928-6a00-4720-bc24-66a10652773e'
+        reference='nene_'+uuid.uuid4().hex
+        await database.execute("""
+            INSERT INTO payment_orders(id,user_id,mode,reference,package_id,amount_kobo,currency,credits,status,provider_transaction_id,paid_at)
+            VALUES (%s,%s,'live',%s,'test-fixture',500000,'NGN',400,'success',%s,NOW())
+        """,(purchase_id,owner,reference,str(uuid.uuid4().int)))
+        await database.execute("""
+            INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+            VALUES (%s,%s,'purchase',400,400,'payment:'||%s)
+        """,(ledger_id,owner,reference))
+        debit_id=str(uuid.uuid4()) if case=='wrong_debit' else 'b527073b-396d-4a6d-a6c4-f6a9444b183f'
+        op_id=str(uuid.uuid4()) if case=='wrong_operation' else '9856756e-a8d4-463a-aaeb-cf64d39cd21c'
+        amount=399 if case=='wrong_amount' else 400
+        key='closed-testing:2026-12-29:owner-funded-unused-purchase-reclaim'
+        await database.execute("""
+            INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+            VALUES (%s,%s,'purchased_test_credit_revocation',%s,0,%s)
+        """,(debit_id,owner,-amount,key))
+        if case!='missing_operation':
+            await database.execute("""
+                INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+                VALUES (%s,%s,%s,'purchased_test_credit_revocation',%s)
+            """,(op_id,owner,key,amount))
+        balance=await get_paid_wallet(owner)
+        assert Decimal(balance['paid_available_credits'])==(40 if case=='exact' else 90)
+        assert Decimal(balance['video_available_credits'])==(40 if case=='exact' else 90)
+        assert (await database.fetch_one('SELECT status FROM payment_orders WHERE id=%s',(purchase_id,)))['status']=='success'
+    finally:
+        if owner!=paid_db:
+            await database.execute('DELETE FROM users WHERE id=%s',(owner,))

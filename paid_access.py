@@ -17,6 +17,18 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
         WHERE l.user_id=%s AND l.entry_type='purchase' AND l.amount=p.credits
           AND p.mode='live' AND p.status='success'
           AND p.provider_transaction_id IS NOT NULL AND p.paid_at IS NOT NULL
+          AND NOT EXISTS (
+            -- Exact owner-funded testing purchase cancelled without a refund.
+            -- Preserve the original successful payment record and webhook replay guards.
+            SELECT 1 FROM credit_ledger cancelled
+            JOIN wallet_operations o ON o.user_id=cancelled.user_id AND o.operation_key=cancelled.operation_key
+            WHERE p.id='b37c4feb-e118-4cd6-a5e2-17c95074eb71'::uuid AND l.id='50135928-6a00-4720-bc24-66a10652773e'::uuid
+              AND p.user_id='59f84afe-8d9c-4cde-9938-c8b5037e6e78'::uuid AND p.credits=400
+              AND cancelled.user_id=p.user_id AND cancelled.id='b527073b-396d-4a6d-a6c4-f6a9444b183f'::uuid
+              AND cancelled.operation_key='closed-testing:2026-12-29:owner-funded-unused-purchase-reclaim'
+              AND cancelled.entry_type='purchased_test_credit_revocation' AND cancelled.amount=-400
+              AND o.id='9856756e-a8d4-463a-aaeb-cf64d39cd21c'::uuid AND o.operation_type='purchased_test_credit_revocation' AND o.amount=400
+          )
     ), tester AS (
         SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
         JOIN wallet_operations o USING (user_id,operation_key)
