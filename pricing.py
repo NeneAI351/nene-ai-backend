@@ -31,7 +31,11 @@ PAYSTACK_LOCAL_FEE_CAP_NGN = float(os.getenv("NENE_PAYSTACK_LOCAL_FEE_CAP_NGN", 
 CREDIT_PACKAGES = {
     "starter": {"price_ngn": 5000, "credits": 400},
     "creator": {"price_ngn": 15000, "credits": 1300},
+    "pro": {"price_ngn": 35000, "credits": 3100},
     "studio": {"price_ngn": 50000, "credits": 4500},
+    "business": {"price_ngn": 100000, "credits": 9000},
+    "business_plus": {"price_ngn": 200000, "credits": 18000},
+    "enterprise": {"price_ngn": 500000, "credits": 45000},
 }
 # Worst-case package face value (Studio has the lowest price per credit).
 CREDIT_VALUE_NGN = min(

@@ -263,3 +263,22 @@ async def test_postgres_capture_consumes_reserved_credits_once(payment_db):
     assert Decimal(wallet["lifetime_consumed"]) == Decimal("40")
     assert Decimal(generation["credits_reserved"]) == Decimal("40")
     assert Decimal(generation["credits_charged"]) == Decimal("40")
+
+async def test_postgres_enterprise_payment_credits_exactly_once_and_rejects_wrong_amount(payment_db):
+    user_id = payment_db
+    reference = await create_order(user_id, amount_kobo=50000000, credits="45000")
+    async with database._pool.connection() as conn:
+        await conn.execute("UPDATE payment_orders SET package_id='enterprise' WHERE reference=%s",(reference,))
+        await conn.commit()
+    with pytest.raises(HTTPException) as exc:
+        await payments._fulfill_verified_transaction(
+            successful_transaction(reference, amount=49999999)
+        )
+    assert exc.value.status_code == 400
+    txn=successful_transaction(reference, amount=50000000)
+    first,second=await asyncio.gather(payments._fulfill_verified_transaction(txn),payments._fulfill_verified_transaction(txn))
+    wallet,ledger=await wallet_snapshot(user_id)
+    assert sorted([first.get("duplicate",False),second.get("duplicate",False)]) == [False,True]
+    assert Decimal(wallet["available_credits"]) == Decimal("45000")
+    assert Decimal(wallet["lifetime_purchased"]) == Decimal("45000")
+    assert len(ledger)==1 and Decimal(ledger[0]["amount"])==Decimal("45000")
