@@ -156,6 +156,18 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND l.id='80ddfbe3-ea60-4191-aca9-05c3d617ff62'::uuid AND l.amount=30 AND l.entry_type='bonus'
           AND l.operation_key='closed-testing:2026-12-29:ezekiel-exact-30-topup'
           AND o.id='dfa59fac-4f68-4b17-9a30-720f936c28bf'::uuid AND o.operation_type='tester_bonus' AND o.amount=l.amount
+        UNION ALL
+        -- December 29: exact owner-approved Cedgoddy and Precious testing top-ups.
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
+        JOIN wallet_operations o USING (user_id,operation_key)
+        JOIN (VALUES
+            ('4939e437-3058-4191-ba21-db6a2cb1cd98'::uuid,'b7983f99-6c54-43e6-abad-a09e66d7cea5'::uuid,237,'ce1829ac-35c6-4f7d-9fba-1ce2fa381660'::uuid),
+            ('14e6ab99-d5a7-4ee6-939a-cc40a64b9e67'::uuid,'b56b9b29-79e4-43fd-8057-89617e185571'::uuid,142,'6bc1d3a0-f31f-45b4-b413-60210173f5be'::uuid)
+        ) approved(id,owner_id,amount,operation_id) ON approved.id=l.id
+          AND approved.owner_id=l.user_id AND approved.amount=l.amount AND approved.operation_id=o.id
+        WHERE l.user_id=%s AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-29:cedgoddy-precious-exact-topups'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount
     ), revoked_tester AS (
         -- Owner-approved exact unused-credit revocations, paired and immutable.
         -- Suppress only the original grant records reclaimed on Dec 29;
@@ -209,7 +221,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND l.metadata->>'tester_eligible'='true' AND l.amount<0
         ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
+        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
