@@ -84,6 +84,18 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
         WHERE l.user_id=%s AND l.entry_type='bonus'
           AND l.operation_key='closed-testing:2026-12-29:three-exact-topups'
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
+        UNION ALL
+        -- December 29: two additional exact owner-approved tester top-ups.
+        SELECT l.user_id,l.amount,l.created_at FROM credit_ledger l
+        JOIN wallet_operations o USING (user_id,operation_key)
+        JOIN (VALUES
+            ('a0289fe8-b869-4155-a866-e00dcf0aa4e0'::uuid,'14bbe3c9-b18b-4557-870f-d493316d68ae'::uuid,60),
+            ('9c6b3bdb-27f6-43dd-821f-c2a1395a1229'::uuid,'116bcb35-709f-4092-a6b4-10e3012fc523'::uuid,142)
+        ) approved(id,owner_id,amount) ON approved.id=l.id
+          AND approved.owner_id=l.user_id AND approved.amount=l.amount
+        WHERE l.user_id=%s AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-29:miracle-vision-morgan-topups'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount
     ), periods AS (
         SELECT user_id,created_at,SUM(amount) AS amount,
                LEAD(created_at) OVER (ORDER BY created_at) AS next_grant
@@ -104,7 +116,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND l.metadata->>'tester_eligible'='true' AND l.amount<0
         ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
+        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
