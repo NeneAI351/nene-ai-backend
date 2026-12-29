@@ -179,6 +179,10 @@ async def test_director_uses_account_window_and_daily_ceilings(api,monkeypatch,e
     (director.MIRACLE_DIRECTOR_TEST_ACCOUNT,{"amount":60,"used":60},100,0,0),
     (director.MIRACLE_DIRECTOR_TEST_ACCOUNT,{"amount":60,"used":0},10,0,10),
     (director.MIRACLE_DIRECTOR_TEST_ACCOUNT,None,60,0,0),
+    (director.VISIONBEE_DIRECTOR_TEST_ACCOUNT,{"amount":20,"used":0},20,0,20),
+    (director.VISIONBEE_DIRECTOR_TEST_ACCOUNT,{"amount":20,"used":20},100,0,0),
+    (director.VISIONBEE_DIRECTOR_TEST_ACCOUNT,{"amount":20,"used":0},10,0,10),
+    (director.VISIONBEE_DIRECTOR_TEST_ACCOUNT,None,20,0,0),
     (USER,{"amount":60,"used":0},60,0,0),
     (director.DIRECTOR_TEST_CREDIT_ACCOUNT,None,60,0,60),
 ])
@@ -190,11 +194,12 @@ async def test_exact_director_tester_budget(monkeypatch,account,grant,eligible,p
     monkeypatch.setattr(director,"paid_available",AsyncMock(return_value=director.Decimal(paid)))
     monkeypatch.setattr(director,"video_available",AsyncMock(return_value=director.Decimal(eligible)))
     assert await director.director_available(conn,account,{})==director.Decimal(expected)
-    if account in (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,director.MIRACLE_DIRECTOR_TEST_ACCOUNT):
+    if account in (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,director.MIRACLE_DIRECTOR_TEST_ACCOUNT,director.VISIONBEE_DIRECTOR_TEST_ACCOUNT):
         sql,args=conn.execute.call_args.args
         assert args==(account,)
         assert "4f68332c-6321-4c21-8625-0338fcf0a778" in sql
         assert "a0289fe8-b869-4155-a866-e00dcf0aa4e0" in sql
         assert "closed-testing:2026-12-29:miracle-visionbee-topups" in sql
+        assert "0c94610f-aaae-4536-a0f7-b64927b91d21" in sql
     else:
         conn.execute.assert_not_awaited()

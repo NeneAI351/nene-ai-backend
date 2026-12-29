@@ -124,6 +124,14 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
           AND l.id='b0794c37-8988-4191-a9b4-7a877a26b3b1'::uuid AND l.amount=237 AND l.entry_type='bonus'
           AND l.operation_key='closed-testing:2026-12-29:michael-exact-237-topup'
           AND o.operation_type='tester_bonus' AND o.amount=l.amount
+        UNION ALL
+        -- Exact owner-approved 20-credit Vision Bee test grant.
+        SELECT l.id,l.user_id,l.amount,l.created_at FROM credit_ledger l
+        JOIN wallet_operations o USING (user_id,operation_key)
+        WHERE l.user_id=%s AND l.user_id='869d5164-2067-41cd-99f4-b3fec70f63ed'::uuid
+          AND l.id='0c94610f-aaae-4536-a0f7-b64927b91d21'::uuid AND l.amount=20 AND l.entry_type='bonus'
+          AND l.operation_key='closed-testing:2026-12-29:visionbee-exact-20-director'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount
     ), revoked_tester AS (
         -- Owner-approved exact unused-credit revocations, paired and immutable.
         -- Suppress only the original grant records reclaimed on Dec 29;
@@ -177,7 +185,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
               AND l.metadata->>'tester_eligible'='true' AND l.amount<0
         ),0) AS eligible_usage
     FROM purchases LEFT JOIN periods t ON true ORDER BY t.created_at""",
-        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
+        (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id, list(VIDEO_TYPES + (VOICE_TEST_TYPES if str(user_id) == VOICE_TEST_ACCOUNT else ()))))).fetchall()
     granted = used_for_video = Decimal('0')
     for period in rows:
         granted += period['granted']
