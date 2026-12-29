@@ -6,6 +6,8 @@ signed webhook, then match reference, user-owned order, amount and currency.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import hashlib
 import hmac
 import json
@@ -40,6 +42,7 @@ PACKAGES: dict[str, dict[str, Any]] = {
     "business_plus": {"amount_kobo": 20000000, "credits": Decimal("18000"), "label": "Business Plus"},
     "enterprise": {"amount_kobo": 50000000, "credits": Decimal("45000"), "label": "Enterprise"},
 }
+logger = logging.getLogger(__name__)
 REFERENCE_RE = re.compile(r"^nene_[0-9a-f]{32}$")
 
 
@@ -153,6 +156,7 @@ class CheckoutRequest(BaseModel):
     package_id: str = Field(min_length=1, max_length=40)
     email: str = Field(min_length=5, max_length=254)
     expected_mode: Literal["test", "live"] | None = None
+    checkout_key: uuid.UUID | None = None
     payment_method: Literal["card", "bank", "bank_transfer", "ussd"] | None = None
 
 
@@ -366,17 +370,42 @@ async def create_checkout(req: CheckoutRequest, user_id: str = Depends(checkout_
     package = PACKAGES.get(req.package_id)
     if not package:
         raise HTTPException(status_code=400, detail="Choose a valid NENE AI credit package.")
-    reference = "nene_" + uuid.uuid4().hex
+    reference = "nene_" + (hashlib.sha256(f"{user_id}:{req.checkout_key}".encode()).hexdigest()[:32]
+                              if req.checkout_key else uuid.uuid4().hex)
     async with database._pool.connection() as conn:
         async with conn.transaction():
             agreement = await require_account_agreement(conn,user_id)
-            await conn.execute(
+            cursor = await conn.execute(
                 """INSERT INTO payment_orders
                    (id,user_id,provider,mode,reference,package_id,amount_kobo,currency,credits,status,policy_version,policy_accepted_at)
-                   VALUES (%s,%s,'paystack',%s,%s,%s,%s,'NGN',%s,'initialized',%s,%s)""",
+                   VALUES (%s,%s,'paystack',%s,%s,%s,%s,'NGN',%s,'initialized',%s,%s)"""
+                + (' ON CONFLICT(reference) DO NOTHING RETURNING id' if req.checkout_key else ''),
                 (str(uuid.uuid4()), user_id, payment_mode(), reference, req.package_id,
                  package["amount_kobo"], package["credits"],agreement["refund_policy_version"],agreement["accepted_at"]),
             )
+            if req.checkout_key and not await cursor.fetchone():
+                previous = await (await conn.execute(
+                    """SELECT package_id,amount_kobo,mode,status,authorization_url
+                       FROM payment_orders WHERE reference=%s AND user_id=%s""",
+                    (reference,user_id),
+                )).fetchone()
+                if (not previous or previous["mode"] != payment_mode()
+                        or previous["package_id"] != req.package_id
+                        or int(previous["amount_kobo"]) != package["amount_kobo"]):
+                    raise HTTPException(status_code=409,detail="This checkout request belongs to a different order.")
+                if previous["status"] == "initialized" and not previous["authorization_url"]:
+                    expired = await (await conn.execute(
+                        """UPDATE payment_orders SET status='failed',updated_at=NOW()
+                           WHERE reference=%s AND user_id=%s AND status='initialized'
+                           AND authorization_url IS NULL AND created_at < NOW()-INTERVAL '2 minutes'
+                           RETURNING status""",(reference,user_id),
+                    )).fetchone()
+                    if expired:
+                        previous["status"] = "failed"
+                return {"ok": True, "reference": reference, "mode": payment_mode(),
+                        "status": previous["status"],
+                        "authorization_url": previous["authorization_url"] if previous["status"] == "pending"
+                            and is_valid_checkout_url(previous["authorization_url"]) else None}
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.post(
@@ -385,6 +414,7 @@ async def create_checkout(req: CheckoutRequest, user_id: str = Depends(checkout_
                          "Content-Type": "application/json"},
                 json={"email": req.email.strip(), "amount": package["amount_kobo"],
                       "currency": "NGN", "reference": reference,
+                      "callback_url": "https://neneai.app/credits.html",
                       **({"channels": [req.payment_method]} if req.payment_method else {}),
                       "metadata": {"nene_user_id": user_id, "package_id": req.package_id}},
             )
@@ -398,14 +428,17 @@ async def create_checkout(req: CheckoutRequest, user_id: str = Depends(checkout_
             )
         raise HTTPException(status_code=502, detail="Could not initialize checkout; no credits were added.")
     data = payload.get("data") if isinstance(payload, dict) and payload.get("status") is True else None
-    if not isinstance(data, dict) or not is_valid_checkout_url(data.get("authorization_url")):
+    if (not isinstance(data, dict) or not is_valid_checkout_url(data.get("authorization_url"))
+            or data.get("reference", reference) != reference):
         raise HTTPException(status_code=502, detail="Payment provider returned an invalid checkout response.")
     async with database._pool.connection() as conn:
-        await conn.execute(
+        cursor = await conn.execute(
             """UPDATE payment_orders SET status='pending',authorization_url=%s,access_code=%s,updated_at=NOW()
-               WHERE reference=%s AND status='initialized'""",
+               WHERE reference=%s AND status='initialized' RETURNING id""",
             (data["authorization_url"], data.get("access_code"), reference),
         )
+        if req.checkout_key and not await cursor.fetchone():
+            raise HTTPException(status_code=409,detail="Checkout preparation was interrupted. Check the existing payment before starting again.")
     return {"ok": True, "reference": reference, "authorization_url": data["authorization_url"],
             "mode": payment_mode(), "message": "Credits are added only after verified payment success."}
 
@@ -416,17 +449,113 @@ async def verify_checkout(req: VerifyRequest, user_id: str = Depends(verify_iden
         raise HTTPException(status_code=400, detail="Invalid payment reference.")
     await _require_database()
     row = await database.fetch_one(
-        "SELECT reference FROM payment_orders WHERE reference=%s AND user_id=%s",
+        "SELECT reference,mode,status,amount_kobo,currency FROM payment_orders WHERE reference=%s AND user_id=%s",
         (req.reference, user_id),
     )
     if not row:
         raise HTTPException(status_code=404, detail="Payment order was not found for this account.")
-    transaction = await _paystack_get(req.reference)
-    if transaction.get("reference") != req.reference:
+    return await reconcile_order(row)
+
+
+async def reconcile_order(order: dict[str, Any]) -> dict[str, Any]:
+    """Read-only provider lookup; only the existing atomic fulfilment can add credits."""
+    reference = order["reference"]
+    transaction = await _paystack_get(reference)
+    if transaction.get("reference") != reference:
         raise HTTPException(status_code=502, detail="Payment provider returned a different payment reference.")
-    # Enforce order ownership through the authenticated lookup above; fulfilment
-    # still independently checks the exact reference, amount, currency and state.
-    return await _fulfill_verified_transaction(transaction)
+    if transaction.get("status") == "success":
+        return await _fulfill_verified_transaction(transaction)
+    # Failure signals are never allowed to override a settled order or affect
+    # the wallet. Match provider mode, amount and currency before persisting.
+    state = transaction.get("status")
+    if state in ("failed", "abandoned"):
+        if (transaction.get("domain") != order["mode"]
+                or str(transaction.get("amount")) != str(order["amount_kobo"])
+                or str(transaction.get("currency", "")).upper() != order["currency"]):
+            raise HTTPException(status_code=502, detail="Payment details could not be matched to the order.")
+        async with database._pool.connection() as conn:
+            await conn.execute(
+                """UPDATE payment_orders SET status=%s,updated_at=NOW()
+                   WHERE reference=%s AND mode=%s AND status<>'success'""",
+                (state, reference, order["mode"]),
+            )
+    return {"ok": True, "credited": False, "reference": reference, "status": str(state or "unknown")}
+
+
+@router.get("/receipt/{reference}")
+async def payment_receipt(reference: str, user_id: str = Depends(verify_identity)):
+    if not REFERENCE_RE.fullmatch(reference):
+        raise HTTPException(status_code=400,detail="Invalid payment reference.")
+    await _require_database()
+    row=await database.fetch_one(
+        """SELECT p.reference,p.package_id,p.amount_kobo,p.credits,l.amount
+           FROM payment_orders p JOIN credit_ledger l
+             ON l.user_id=p.user_id AND l.operation_key=('payment:'||p.reference)
+           WHERE p.reference=%s AND p.user_id=%s AND p.mode=%s AND p.status='success'
+             AND l.entry_type='purchase' AND l.amount=p.credits
+             AND l.metadata->>'provider'='paystack' AND l.metadata->>'reference'=p.reference""",
+        (reference,user_id,payment_mode()),
+    )
+    if not row:
+        raise HTTPException(status_code=404,detail="Verified credit receipt is not available.")
+    return {"reference": row["reference"],"package_id": row["package_id"],
+            "amount_kobo": row["amount_kobo"],"credits": str(row["credits"])}
+
+
+@router.get("/recent")
+async def recent_payments(user_id: str = Depends(verify_identity)):
+    """Restore the owner's recent order references even if browser storage is lost."""
+    await _require_database()
+    rows = await database.fetch_all(
+        """SELECT reference,package_id,status,authorization_url,created_at,amount_kobo,credits
+           FROM payment_orders WHERE user_id=%s AND mode=%s
+           AND created_at >= NOW()-INTERVAL '30 days' ORDER BY created_at DESC LIMIT 20""",
+        (user_id,payment_mode()),
+    )
+    return {"ok": True, "orders":[
+        {"reference":row["reference"],"package_id":row["package_id"],"status":row["status"],
+         "created_at":row["created_at"],"amount_kobo":row["amount_kobo"],"credits":str(row["credits"]),
+         "authorization_url":row["authorization_url"] if row["status"] == "pending"
+                              and is_valid_checkout_url(row["authorization_url"]) else None}
+        for row in rows]}
+
+
+async def claim_reconciliation_batch() -> list[dict[str, Any]]:
+    # Shared claim timestamp prevents multiple instances checking the same
+    # order at once. No provider call occurs while a database lock is held.
+    async with database._pool.connection() as conn:
+        async with conn.transaction():
+            cursor = await conn.execute(
+                """UPDATE payment_orders AS p SET updated_at=NOW()
+                   WHERE p.id IN (
+                     SELECT id FROM payment_orders WHERE mode=%s AND provider='paystack'
+                      AND ((status IN ('pending','initialized') AND updated_at <
+                            NOW()-CASE WHEN created_at > NOW()-INTERVAL '1 day'
+                                   THEN INTERVAL '2 minutes' ELSE INTERVAL '1 day' END)
+                        OR (status IN ('failed','abandoned') AND authorization_url IS NOT NULL
+                            AND created_at > NOW()-INTERVAL '7 days'
+                            AND updated_at < NOW()-INTERVAL '6 hours'))
+                      ORDER BY updated_at ASC LIMIT 5 FOR UPDATE SKIP LOCKED
+                   ) RETURNING reference,mode,status,amount_kobo,currency""",(payment_mode(),))
+            return await cursor.fetchall()
+
+
+async def reconcile_pending_payments():
+    """Recover missed webhooks or browser interruptions without initiating charges."""
+    while True:
+        try:
+            _test_mode_only()
+            if payment_mode() == "live":
+                for order in await claim_reconciliation_batch():
+                    try:
+                        await reconcile_order(order)
+                    except Exception as exc:
+                        logger.warning("Payment reconciliation deferred (%s)",type(exc).__name__)
+        except HTTPException:
+            pass
+        except Exception as exc:
+            logger.warning("Payment reconciliation batch deferred (%s)",type(exc).__name__)
+        await asyncio.sleep(45)
 
 
 @router.post("/webhook")

@@ -29,7 +29,7 @@ from account_profile import router as account_profile_router, initialize_profile
 from support_feedback import router as support_feedback_router
 from account_agreement_store import initialize_account_agreement_schema
 import credit_confirmations
-from payments import router as payments_router, initialize_payment_schema
+from payments import router as payments_router, initialize_payment_schema, reconcile_pending_payments
 from wallet_store import initialize_wallet_schema
 from rate_limits import enforce_rate_limit, close_rate_limit_client
 from auth import get_authenticated_user_id
@@ -165,6 +165,7 @@ async def _startup_database():
             await photo_design.initialize_schema()
         if credit_confirmations.configuration():
             app.state.credit_confirmation_task = asyncio.create_task(credit_confirmations.run())
+        app.state.payment_reconciliation_task = asyncio.create_task(reconcile_pending_payments())
         app.state.privacy_cleanup_task = asyncio.create_task(account_privacy.cleanup_loop())
         production_photo_check = bool(os.getenv("NENE_PHOTO_PRODUCTION_SMOKE"))
         logger.info("Photo Design production verification configured: %s", production_photo_check)
@@ -192,6 +193,10 @@ async def _verify_production_photo_provider():
 
 @app.on_event("shutdown")
 async def _shutdown_database():
+    payment_task = getattr(app.state, "payment_reconciliation_task", None)
+    if payment_task:
+        payment_task.cancel()
+        await asyncio.gather(payment_task, return_exceptions=True)
     receipt_task = getattr(app.state, "credit_confirmation_task", None)
     if receipt_task:
         receipt_task.cancel()
