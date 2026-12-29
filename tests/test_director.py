@@ -165,3 +165,29 @@ async def test_director_uses_account_window_and_daily_ceilings(api,monkeypatch,e
     assert limiter.call_args.kwargs==dict(bucket="director-create-account",limit=10,window_seconds=30,authenticated_user_id=USER)
     assert agreement.await_count==(1 if expected==402 else 0)
     provider.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("account,grant,eligible,paid,expected",[
+    (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,{"amount":60,"used":0},60,0,60),
+    (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,{"amount":60,"used":40},60,0,20),
+    (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,{"amount":60,"used":60},100,0,0),
+    (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,{"amount":60,"used":0},10,0,10),
+    (director.EZEKIEL_DIRECTOR_TEST_ACCOUNT,None,60,0,0),
+    (USER,{"amount":60,"used":0},60,0,0),
+    (director.DIRECTOR_TEST_CREDIT_ACCOUNT,None,60,0,60),
+])
+async def test_exact_director_tester_budget(monkeypatch,account,grant,eligible,paid,expected):
+    conn=AsyncMock()
+    cursor=AsyncMock()
+    cursor.fetchone.return_value=grant
+    conn.execute.return_value=cursor
+    monkeypatch.setattr(director,"paid_available",AsyncMock(return_value=director.Decimal(paid)))
+    monkeypatch.setattr(director,"video_available",AsyncMock(return_value=director.Decimal(eligible)))
+    assert await director.director_available(conn,account,{})==director.Decimal(expected)
+    if account==director.EZEKIEL_DIRECTOR_TEST_ACCOUNT:
+        sql,args=conn.execute.call_args.args
+        assert args==(account,)
+        assert "4f68332c-6321-4c21-8625-0338fcf0a778" in sql
+    else:
+        conn.execute.assert_not_awaited()
