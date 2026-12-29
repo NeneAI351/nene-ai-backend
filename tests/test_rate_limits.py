@@ -127,3 +127,50 @@ async def test_playback_check_after_connection_loss(monkeypatch, outcome, expect
     assert status == expected
     assert len(attempts) == 2
     assert attempts[0] == attempts[1]
+
+
+@pytest.mark.asyncio
+async def test_director_account_window_is_shared_across_devices_not_other_accounts(monkeypatch):
+    import uuid
+    monkeypatch.setenv("NENE_ENV", "production")
+    monkeypatch.setenv("REDIS_URL", "rediss://localhost:6379/0")
+    monkeypatch.setenv("RATE_LIMIT_HMAC_SECRET", "test-only-secret-that-is-at-least-32-bytes-long")
+    owner, other = str(uuid.uuid4()), str(uuid.uuid4())
+
+    class FakeRedis:
+        counts = {}
+        async def eval(self, script, numkeys, key, window):
+            assert window == "30"
+            assert owner not in key and other not in key
+            assert key.startswith("nene:rl:v1:director-create-account:")
+            self.counts[key] = self.counts.get(key, 0) + 1
+            return [self.counts[key], 17]
+
+    fake = FakeRedis()
+    monkeypatch.setattr(rate_limits, "_redis_client", lambda url: fake)
+    async def request(uid, host="203.0.113.10"):
+        await rate_limits.enforce_rate_limit(make_request(host),
+            bucket="director-create-account", limit=10, window_seconds=30,
+            authenticated_user_id=uid)
+
+    for _ in range(10):
+        await request(owner)
+    with pytest.raises(HTTPException) as error:
+        await request(owner, "203.0.113.20")
+    assert error.value.status_code == 429
+    assert error.value.headers["Retry-After"] == "17"
+    await request(other)  # Same connection, distinct authenticated account.
+    assert len(fake.counts) == 2
+    fake.counts.clear()  # Simulate Redis expiry.
+    await request(owner)
+
+
+@pytest.mark.asyncio
+async def test_unverified_account_scope_fails_closed(monkeypatch):
+    monkeypatch.setenv("NENE_ENV", "production")
+    monkeypatch.setenv("REDIS_URL", "rediss://localhost:6379/0")
+    monkeypatch.setenv("RATE_LIMIT_HMAC_SECRET", "test-only-secret-that-is-at-least-32-bytes-long")
+    with pytest.raises(HTTPException) as error:
+        await rate_limits.enforce_rate_limit(make_request(), bucket="director-create-account",
+            limit=10, window_seconds=30, authenticated_user_id="not-a-verified-uuid")
+    assert error.value.status_code == 401

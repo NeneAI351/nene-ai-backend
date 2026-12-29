@@ -210,8 +210,11 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
         raise HTTPException(409, "The plan price changed. Reopen AI Director to review the new price. No credits were charged.")
     if billing_policy != "response-v1":
         raise HTTPException(409, "Refresh AI Director to review the processing charge. No credits were charged.")
-    await enforce_rate_limit(request,bucket="director-create",limit=3,window_seconds=3600)
-    # Beta-only, account-level and global daily ceilings serialize across API
+    # The authenticated account, not a shared mobile/Wi-Fi address, owns the
+    # short request window. A fresh bucket avoids carrying forward old IP limits.
+    await enforce_rate_limit(request,bucket="director-create-account",limit=10,
+                             window_seconds=30,authenticated_user_id=user_id)
+    # Account-level and global daily ceilings serialize across API
     # instances. Failed/uncertain attempts count too; no retry can bypass them.
     async with database._pool.connection() as conn:
         async with conn.transaction():
@@ -219,7 +222,7 @@ async def create_plan(brief: Brief, request: Request, reviewed_credits: Decimal 
             counts = await (await conn.execute("""SELECT count(*) AS total,
                 count(*) FILTER (WHERE user_id=%s) AS owned FROM director_plans
                 WHERE created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'""", (user_id,))).fetchone()
-            if counts["total"] >= 2000 or counts["owned"] >= 10:
+            if counts["total"] >= 10000 or counts["owned"] >= 10:
                 raise HTTPException(429, "Today's AI planning limit has been reached.")
             await require_account_agreement(conn,user_id)
             amount = plan_price()

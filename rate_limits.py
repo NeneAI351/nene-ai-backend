@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import logging
 import os
+import uuid
 from functools import lru_cache
 
 from fastapi import HTTPException, Request
@@ -50,7 +51,7 @@ def _is_production() -> bool:
     return bool(os.getenv("RENDER_SERVICE_ID") or os.getenv("K_SERVICE") or os.getenv("FLY_APP_NAME"))
 
 
-def _client_fingerprint(request: Request) -> str:
+def _client_fingerprint(request: Request, authenticated_user_id: str | None = None) -> str:
     # Do not trust X-Forwarded-For from arbitrary clients. Configure the reverse
     # proxy to provide a trusted client address before changing this behavior.
     host = request.client.host if request.client else "unknown"
@@ -67,7 +68,16 @@ def _client_fingerprint(request: Request) -> str:
             status_code=503,
             detail="Rate-limit identity protection must use a secret of at least 32 bytes.",
         )
-    return hmac.new(secret.encode(), host.encode(), hashlib.sha256).hexdigest()[:32]
+    # Only server-side callers with a verified authenticated identity may
+    # select the account scope. Keep existing connection-only keys unchanged.
+    if authenticated_user_id is not None:
+        try:
+            identity = "authenticated-account:" + str(uuid.UUID(authenticated_user_id))
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(401, "A verified account is required.") from None
+    else:
+        identity = host
+    return hmac.new(secret.encode(), identity.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 async def enforce_rate_limit(
@@ -76,8 +86,9 @@ async def enforce_rate_limit(
     bucket: str,
     limit: int,
     window_seconds: int,
+    authenticated_user_id: str | None = None,
 ) -> None:
-    """Limit an endpoint across all API instances or fail closed in production."""
+    """Shared endpoint limit; account scope requires a server-verified user ID."""
     if limit < 1 or window_seconds < 1:
         raise ValueError("Rate-limit limit and window must be positive.")
 
@@ -95,7 +106,7 @@ async def enforce_rate_limit(
             )
         return
 
-    fingerprint = _client_fingerprint(request)
+    fingerprint = _client_fingerprint(request, authenticated_user_id)
     key = f"nene:rl:v1:{bucket}:{fingerprint}"
     try:
         client = _redis_client(redis_url)
