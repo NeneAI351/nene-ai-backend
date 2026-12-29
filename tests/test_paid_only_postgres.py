@@ -493,3 +493,51 @@ async def test_cancelled_owner_funded_purchase_cannot_reactivate_bonus(paid_db,c
     finally:
         if owner!=paid_db:
             await database.execute('DELETE FROM users WHERE id=%s',(owner,))
+
+
+DEC29_PARTIAL_RECLAIMS = [
+    ('35646eeb-5fab-4b71-8be0-7cb0a41f9654','364224a4-5e7f-4cac-8cb3-40079b5a719c','8a57b67b-090a-4300-a4de-8eef87cd64fd','f0813fb4-ec6b-48b4-ba58-6e16cf4c4a52'),
+    ('d1fa795c-3488-48c5-81fc-5c54ce2d822d','a0999a8f-7b6a-43f9-aa47-813df0323040','59c09caf-8d92-4840-a782-87cd551ab9cf','2e0ca28d-9285-4a5e-b7e3-d1830d387182'),
+]
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fixture', DEC29_PARTIAL_RECLAIMS)
+@pytest.mark.parametrize('case',['exact','wrong_debit','wrong_operation','wrong_amount','missing_operation'])
+async def test_partial_reclaim_preserves_used_tester_credits_and_paid_balance(paid_db,fixture,case):
+    from wallet import get_paid_wallet
+    owner,grant_id,debit_id,operation_id=fixture
+    await database.execute('INSERT INTO users(id) VALUES (%s)',(owner,))
+    try:
+        await fund_paid(owner,'200')
+        # Historical 142 used, 142 reclaimed, 50 raw unapproved; purchased 200.
+        await database.execute('UPDATE wallets SET available_credits=250,lifetime_bonus=192,lifetime_consumed=142 WHERE user_id=%s',(owner,))
+        grant_key='closed-testing:2026-12:two-videos'
+        await database.execute("""
+            INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key,created_at)
+            VALUES (%s,%s,'bonus',284,484,%s,NOW()-INTERVAL '30 minutes')
+        """,(grant_id,owner,grant_key))
+        await database.execute("""
+            INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+            VALUES (%s,%s,%s,'tester_bonus',284)
+        """,(str(uuid.uuid4()),owner,grant_key))
+        await database.execute("""
+            INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,metadata,operation_key,created_at)
+            VALUES (%s,%s,'photo_design_charge',-142,342,'{"tester_eligible":true}'::jsonb,%s,NOW()-INTERVAL '20 minutes')
+        """,(str(uuid.uuid4()),owner,str(uuid.uuid4())))
+        amount=141 if case=='wrong_amount' else 142
+        debit=str(uuid.uuid4()) if case=='wrong_debit' else debit_id
+        op=str(uuid.uuid4()) if case=='wrong_operation' else operation_id
+        key='closed-testing:2026-12-29:wonderful-uche-unused-142-reclaim'
+        await database.execute("""
+            INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+            VALUES (%s,%s,'tester_bonus_revocation',%s,200,%s)
+        """,(debit,owner,-amount,key))
+        if case!='missing_operation':
+            await database.execute("""
+                INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+                VALUES (%s,%s,%s,'tester_bonus_revocation',%s)
+            """,(op,owner,key,amount))
+        balance=await get_paid_wallet(owner)
+        assert Decimal(balance['paid_available_credits'])==200
+        assert Decimal(balance['video_available_credits'])==(200 if case=='exact' else 250)
+    finally:
+        await database.execute('DELETE FROM users WHERE id=%s',(owner,))
