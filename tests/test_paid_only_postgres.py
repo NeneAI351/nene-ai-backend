@@ -885,3 +885,60 @@ async def test_ai_edit_specific_grant_reserve_release_capture(paid_db, monkeypat
         await database.execute('DELETE FROM media_assets WHERE id=%s',(asset_id,))
         await database.execute('ALTER TABLE media_assets DROP CONSTRAINT IF EXISTS media_assets_asset_type_check')
         await database.execute("ALTER TABLE media_assets ADD CONSTRAINT media_assets_asset_type_check CHECK (asset_type IN ('source_image'))")
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('valid_receipt',[True,False])
+async def test_owner_shared_creation_grant_is_single_exact_allowance(paid_db,monkeypatch,valid_receipt):
+    from paid_access import AI_EDIT_TEST_GRANTS, AI_EDIT_TEST_KEY, SHARED_EDIT_GRANT_BASELINES
+    from wallet import get_paid_wallet
+    user=paid_db
+    ledger_id,op_id=str(uuid.uuid4()),str(uuid.uuid4())
+    monkeypatch.setitem(AI_EDIT_TEST_GRANTS,user,(ledger_id,op_id))
+    monkeypatch.setitem(SHARED_EDIT_GRANT_BASELINES,user,Decimal(409))
+    # Synthetic historical fully-consumed purchase models the verified baseline.
+    await fund_paid(user,'409')
+    await database.execute('UPDATE wallets SET available_credits=142,lifetime_consumed=409,lifetime_bonus=142 WHERE user_id=%s',(user,))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',142,142,%s)""",(ledger_id,user,AI_EDIT_TEST_KEY))
+    await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',142)""",(op_id if valid_receipt else str(uuid.uuid4()),user,AI_EDIT_TEST_KEY))
+    async def check(n):
+        balance=await get_paid_wallet(user)
+        assert {Decimal(balance[k]) for k in ('paid_available_credits','video_available_credits','ai_video_edit_available_credits')}=={Decimal(n)}
+    await check(142 if valid_receipt else 0)
+    if not valid_receipt:return
+    # Director and picture editing are direct consumption; generation reserve
+    # shares the same counters. No route may obtain a second copy of the grant.
+    await database.execute('UPDATE wallets SET available_credits=112,lifetime_consumed=439 WHERE user_id=%s',(user,))
+    await check(112)
+    await database.execute('UPDATE wallets SET available_credits=0,reserved_credits=112 WHERE user_id=%s',(user,))
+    await check(0)
+    await database.execute('UPDATE wallets SET available_credits=112,reserved_credits=0 WHERE user_id=%s',(user,))
+    await check(112)
+    await database.execute('UPDATE wallets SET available_credits=0,lifetime_consumed=551 WHERE user_id=%s',(user,))
+    await check(0)
+    # Unverified bonus cannot revive a consumed grant; verified purchase can.
+    await database.execute('UPDATE wallets SET available_credits=80,lifetime_bonus=lifetime_bonus+80 WHERE user_id=%s',(user,))
+    await check(0)
+    await fund_paid(user,'40')
+    await check(40)
+
+@pytest.mark.asyncio
+async def test_shared_creation_grant_respects_revocation(paid_db,monkeypatch):
+    from paid_access import AI_EDIT_TEST_GRANTS, AI_EDIT_TEST_KEY, SHARED_EDIT_GRANT_BASELINES
+    from wallet import get_paid_wallet
+    user=paid_db;ledger_id,op_id=str(uuid.uuid4()),str(uuid.uuid4())
+    monkeypatch.setitem(AI_EDIT_TEST_GRANTS,user,(ledger_id,op_id))
+    monkeypatch.setitem(SHARED_EDIT_GRANT_BASELINES,user,Decimal(0))
+    await wallet_store.ensure_wallet(user)
+    await database.execute('UPDATE wallets SET available_credits=142,lifetime_bonus=142 WHERE user_id=%s',(user,))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',142,142,%s)""",(ledger_id,user,AI_EDIT_TEST_KEY))
+    await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',142)""",(op_id,user,AI_EDIT_TEST_KEY))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key,created_at)
+        VALUES (%s,%s,'tester_bonus_revocation',-142,0,'test-revoke',NOW()+interval '1 second')""",(str(uuid.uuid4()),user))
+    # New unrelated bonus must not revive the old revoked grant.
+    await database.execute('UPDATE wallets SET available_credits=90,lifetime_bonus=lifetime_bonus+90 WHERE user_id=%s',(user,))
+    balance=await get_paid_wallet(user)
+    assert {Decimal(balance[k]) for k in ('paid_available_credits','video_available_credits','ai_video_edit_available_credits')}=={Decimal(0)}

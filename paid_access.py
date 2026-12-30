@@ -11,7 +11,7 @@ VOICE_TEST_TYPES = ("text-to-speech", "lip-sync")
 
 
 # Exact, owner-approved, one-time AI Video Edit grants. The grant is not a purchase
-# and cannot fund other tools. Only the paired immutable receipts activate it.
+# and is edit-only except for a separately approved shared grant. Only the paired immutable receipts activate it.
 AI_EDIT_TEST_GRANTS = {
     '5ca72aaf-cb3d-4ae3-bc9d-4ca5eaad01fd': ('795e53ef-adf5-413c-9f66-1f83b8fa4ed7', '5f410f5f-a5a3-4b20-9991-7aa61516f315'),
     'b7983f99-6c54-43e6-abad-a09e66d7cea5': ('8bf484a0-5b0b-48da-9b54-fdc58d03abad', '187b34ba-e271-4997-9cc0-139f2e19e42a'),
@@ -34,6 +34,16 @@ AI_EDIT_TEST_GRANTS = {
 }
 AI_EDIT_TEST_KEY = 'closed-testing:2026-12-30:ai-video-edit:142'
 AI_EDIT_TEST_AMOUNT = Decimal('142')
+
+# Owner approved this one existing edit grant for all creation tools on Dec 30.
+# At approval the exact paired receipt was verified: 142 available, zero
+# reserved, lifetime consumption 409. Do not reclassify it as a purchase or
+# allow any other grant; count all subsequent consumption/reservations against
+# the single allowance, including Director planning and direct picture charges.
+SHARED_EDIT_GRANT_BASELINES = {
+    'b7983f99-6c54-43e6-abad-a09e66d7cea5': Decimal('409'),
+}
+
 
 
 async def ai_edit_test_budget(conn, user_id: str):
@@ -301,12 +311,38 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
     # Compute the separate edit grant under the same wallet lock. Captured and
     # reserved grant-funded edits must not reduce other paid/video entitlements.
     edit_remaining, edit_used = await ai_edit_test_budget(conn, user_id)
+    shared = (str(user_id) in SHARED_EDIT_GRANT_BASELINES
+              and edit_remaining + edit_used == AI_EDIT_TEST_AMOUNT)
+    if shared:
+        baseline = SHARED_EDIT_GRANT_BASELINES[str(user_id)]
+        # Generation captures, direct charges and planning share these wallet
+        # counters and the same lock. Use the greater of recorded edit use
+        # and all consumption after the verified baseline.
+        edit_used = min(AI_EDIT_TEST_AMOUNT, max(
+            edit_used, Decimal('0'),
+            wallet['lifetime_consumed'] + wallet['reserved_credits'] - baseline))
+        # Conservatively respect any subsequent explicit promotional revocation.
+        # It is not generation use and must never increase the paid allowance.
+        approved = AI_EDIT_TEST_GRANTS[str(user_id)]
+        revoked_row = await (await conn.execute("""SELECT COALESCE(SUM(-r.amount),0) AS revoked
+            FROM credit_ledger r JOIN credit_ledger grant_row
+              ON grant_row.user_id=r.user_id AND grant_row.id=%s
+            WHERE r.user_id=%s AND r.created_at>=grant_row.created_at
+              AND r.entry_type='tester_bonus_revocation' AND r.amount<0""",
+            (approved[0], user_id))).fetchone()
+        revoked = max(Decimal('0'), Decimal(revoked_row['revoked']))
+        edit_remaining = max(Decimal('0'), AI_EDIT_TEST_AMOUNT - edit_used - revoked)
     net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits'] + edit_used
     cap = max(Decimal('0'), wallet['available_credits'] - edit_remaining)
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))
     video = max(Decimal('0'), min(cap, net_paid + granted))
+    if shared:
+        # The same spendable amount is visible to both paths; every generation
+        # reserves/deducts from the same locked wallet, not two allowances.
+        paid = min(wallet['available_credits'], paid + edit_remaining)
+        video = min(wallet['available_credits'], video + edit_remaining)
     if include_ai_edit:
-        edit = max(Decimal('0'), min(wallet['available_credits'], paid + edit_remaining))
+        edit = max(Decimal('0'), min(wallet['available_credits'], paid + (Decimal('0') if shared else edit_remaining)))
         return paid, video, edit
     return paid, video
 
