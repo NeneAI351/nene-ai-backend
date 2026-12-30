@@ -26,6 +26,7 @@ from pricing import quote as pricing_quote, catalog as pricing_catalog, package_
 from wallet import router as wallet_router
 from account_terms import router as account_terms_router
 from account_profile import router as account_profile_router, initialize_profile_schema
+from startup_snapshot import router as startup_snapshot_router
 from support_feedback import router as support_feedback_router
 from account_agreement_store import initialize_account_agreement_schema
 import credit_confirmations
@@ -113,6 +114,7 @@ async def security_response_headers(request: Request, call_next):
 app.include_router(wallet_router)
 app.include_router(account_terms_router)
 app.include_router(account_profile_router)
+app.include_router(startup_snapshot_router)
 app.include_router(support_feedback_router)
 app.include_router(payments_router)
 app.include_router(readiness_router)
