@@ -10,7 +10,55 @@ VOICE_TEST_ACCOUNT = "99744e93-6ef2-44a5-8e87-8f9f1f9ab532"
 VOICE_TEST_TYPES = ("text-to-speech", "lip-sync")
 
 
-async def spendable_balances(conn, user_id: str, wallet: dict):
+# Exact, owner-approved, one-time AI Video Edit grants. The grant is not a purchase
+# and cannot fund other tools. Only the paired immutable receipts activate it.
+AI_EDIT_TEST_GRANTS = {
+    '5ca72aaf-cb3d-4ae3-bc9d-4ca5eaad01fd': ('795e53ef-adf5-413c-9f66-1f83b8fa4ed7', '5f410f5f-a5a3-4b20-9991-7aa61516f315'),
+    'b7983f99-6c54-43e6-abad-a09e66d7cea5': ('8bf484a0-5b0b-48da-9b54-fdc58d03abad', '187b34ba-e271-4997-9cc0-139f2e19e42a'),
+    '85ed16c0-8eb4-4d9a-b495-34888a11ce3c': ('69c5694e-b527-4d37-b4c7-a66c2b4e9a66', '08b50dcc-48c1-4b04-9dc1-130721667102'),
+    '3a1b1ef4-aeb6-4e95-baec-aab1d400a414': ('033b1861-1882-4e0f-a8e8-f222066c87d6', 'f34baa1f-c8d5-4e80-a7e8-f6070be3ba20'),
+    '0f67f603-8516-448c-8a69-5be8dd67022f': ('d7a743e6-3ebd-40ae-abec-539837189c0d', '2af08e46-6161-422d-9a65-aebac7b543e8'),
+    '701ebf50-d91d-4e0f-b591-f2adacb60c55': ('fe607940-93dc-40e1-b95a-063fa839e3f8', '1b6ebaba-c960-40d5-b84f-e75220584b92'),
+    'a588a29c-a657-41de-ad48-6cf60ec093c0': ('83d39783-c866-4ff6-add1-7b2c30aff855', 'd01acdd5-bd53-4604-805c-fc12da98f959'),
+    '21e2db03-af7d-4c87-9326-3260ca1ee508': ('33a6cbb7-ea64-404f-9af9-de6130b353d2', 'a1ca2161-1b66-4947-b088-cbdcdad9ae1b'),
+    '7afcc81f-05d7-4723-abc1-dec2da32877f': ('1b6cd3d1-de4d-4ceb-b1d6-c7039147cdc9', 'f06d7034-36db-4fca-ad4b-a6be8fdafd9e'),
+    'a94efe31-ccdc-43b3-ab2c-57986b3065c7': ('a7c5f531-3793-4b91-aee7-86cc002c9392', 'edf10a6f-9439-4225-8efa-d686373433eb'),
+    '1c2286ed-64bb-4049-a073-828d341cd831': ('a4e96dd8-c36f-41e1-a697-b8fb32483412', 'db2a0f5d-4198-4d72-a7bc-e3f3e79e2fc0'),
+    'a0ad8a4a-7f5b-4484-9cb3-755c96f442ea': ('c211e6eb-e05c-4dfb-a7e2-04993d35aaeb', 'f6463d6f-a245-43ef-9b8f-af2eefbb5da0'),
+    '14bbe3c9-b18b-4557-870f-d493316d68ae': ('49dbef8e-a94d-4ed7-8560-a3db751a7d70', '6965e38a-ce0e-45a3-ac06-5f6663e27eac'),
+    '6ef0a863-3e6d-4272-a6e7-f8d16e32b316': ('24e69e28-7739-4eaf-98d7-2df1feb95b8d', '07478024-a0dd-4a00-976f-c8f8d6cec499'),
+    'b56b9b29-79e4-43fd-8057-89617e185571': ('ab9e6d29-ab25-4f29-9652-f997bce747c4', 'f6f4f288-695f-4e94-9b84-33a77061a08f'),
+    'c8e18163-061e-4f6f-83b9-10217eccd306': ('f481e1b6-c3b9-4c80-907b-9ae134355bd5', 'a2f75236-020a-4104-9409-042bde82182b'),
+    '869d5164-2067-41cd-99f4-b3fec70f63ed': ('96b7e716-e64c-4c99-839e-a6ecd1b4afa9', 'a6290bf5-276d-4aaf-82ad-868abd4de07e'),
+    'e9e20683-8830-439a-a416-187650950b0f': ('eaec401f-e114-4e9e-8da6-ce03711e27ad', '90ad8546-26dd-4660-8aa0-ca270e86cb50'),
+}
+AI_EDIT_TEST_KEY = 'closed-testing:2026-12-30:ai-video-edit:142'
+AI_EDIT_TEST_AMOUNT = Decimal('142')
+
+
+async def ai_edit_test_budget(conn, user_id: str):
+    approved = AI_EDIT_TEST_GRANTS.get(str(user_id))
+    if not approved:
+        return Decimal('0'), Decimal('0')
+    grant = await (await conn.execute("""SELECT l.amount,
+        COALESCE((SELECT SUM(r.reserved_remaining+r.total_captured)
+          FROM wallet_reservations r JOIN generations g
+          ON g.id=r.generation_id AND g.user_id=r.user_id
+          WHERE r.user_id=l.user_id AND g.generation_type='ai-video-edit'
+            AND g.created_at>=l.created_at),0) AS used
+        FROM credit_ledger l JOIN wallet_operations o USING (user_id,operation_key)
+        WHERE l.user_id=%s AND l.id=%s AND o.id=%s
+          AND l.operation_key=%s AND l.amount=%s AND l.entry_type='bonus'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount""",
+        (user_id, approved[0], approved[1], AI_EDIT_TEST_KEY, AI_EDIT_TEST_AMOUNT))).fetchone()
+    if not grant:
+        return Decimal('0'), Decimal('0')
+    amount = Decimal(grant['amount'])
+    used = min(amount, max(Decimal('0'), Decimal(grant['used'])))
+    return amount-used, used
+
+
+async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edit=False):
     rows = await (await conn.execute("""WITH purchases AS (
         SELECT COALESCE(SUM(l.amount),0) AS purchased FROM credit_ledger l
         JOIN payment_orders p ON l.operation_key='payment:' || p.reference AND l.user_id=p.user_id
@@ -250,10 +298,16 @@ async def spendable_balances(conn, user_id: str, wallet: dict):
     for period in rows:
         granted += period['granted']
         used_for_video = min(granted, used_for_video + period['eligible_usage'])
-    net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits']
-    cap = wallet['available_credits']
+    # Compute the separate edit grant under the same wallet lock. Captured and
+    # reserved grant-funded edits must not reduce other paid/video entitlements.
+    edit_remaining, edit_used = await ai_edit_test_budget(conn, user_id)
+    net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits'] + edit_used
+    cap = max(Decimal('0'), wallet['available_credits'] - edit_remaining)
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))
     video = max(Decimal('0'), min(cap, net_paid + granted))
+    if include_ai_edit:
+        edit = max(Decimal('0'), min(wallet['available_credits'], paid + edit_remaining))
+        return paid, video, edit
     return paid, video
 
 
@@ -265,3 +319,8 @@ async def paid_available(conn, user_id: str, wallet: dict) -> Decimal:
 async def video_available(conn, user_id: str, wallet: dict) -> Decimal:
     _, video = await spendable_balances(conn, user_id, wallet)
     return video
+
+
+async def ai_edit_available(conn, user_id: str, wallet: dict) -> Decimal:
+    _, _, edit = await spendable_balances(conn, user_id, wallet, include_ai_edit=True)
+    return edit
