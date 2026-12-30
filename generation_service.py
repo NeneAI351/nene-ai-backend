@@ -95,8 +95,9 @@ async def create_reserved_generation(
         raise ValueError("Prompt must contain between 1 and 12000 characters.")
     is_tts = generation_type == "text-to-speech"
     is_lip_sync = generation_type == "lip-sync"
-    if source_video_id and not is_lip_sync:
-        raise ValueError("Source video is only supported in lip-sync.")
+    is_ai_edit = generation_type == "ai-video-edit"
+    if source_video_id and not (is_lip_sync or is_ai_edit):
+        raise ValueError("Source video is only supported in lip-sync or AI Video Edit.")
     if is_lip_sync:
         from lip_sync import MODEL, quote as lip_quote
         if provider != "magic-hour" or model != MODEL or resolution != "source" or source_image_id or image_url or aspect_ratio or not generate_audio:
@@ -105,6 +106,13 @@ async def create_reserved_generation(
         audio_asset = _uuid(source_audio_id, "source audio identifier")
         source_asset = None
         quote = lip_quote(duration_seconds)
+    elif is_ai_edit:
+        from ai_video_edit import MODEL, RESOLUTION, quote as edit_quote
+        if provider != "magic-hour" or model != MODEL or resolution != RESOLUTION or source_image_id or source_audio_id or image_url or aspect_ratio or not generate_audio or len(prompt)>2000:
+            raise ValueError("Invalid AI Video Edit settings.")
+        video_asset = _uuid(source_video_id, "source video identifier")
+        audio_asset = source_asset = None
+        quote = edit_quote(duration_seconds)
     elif is_tts:
         if not generate_audio or provider!="magic-hour" or model!="magic-hour-voice" or resolution!="audio" or duration_seconds!=1 or source_audio_id or source_image_id or image_url or aspect_ratio:
             raise ValueError("Invalid speech generation settings.")
@@ -136,7 +144,7 @@ async def create_reserved_generation(
 
     # These are the exact parameters to be used by the worker. Never quote one
     # resolution/duration and silently submit a different one.
-    if not (is_tts or is_lip_sync):
+    if not (is_tts or is_lip_sync or is_ai_edit):
         quote = pricing_quote(provider, model, resolution, duration_seconds)
         if provider == 'magic-hour':
             from magic_hour_video import validate
@@ -160,7 +168,7 @@ async def create_reserved_generation(
     }
     if is_tts:
         normalized["tts_voice"] = tts_voice
-    if is_lip_sync:
+    if is_lip_sync or is_ai_edit:
         normalized["source_video_id"] = video_asset
     if audio_asset:
         normalized["source_audio_id"] = audio_asset
@@ -237,7 +245,18 @@ async def create_reserved_generation(
                     raise LookupError("Source video not found.")
                 if not isinstance(owned_video["duration"], (int, float)) or owned_video["duration"] < duration_seconds:
                     raise ValueError("Choose a video at least as long as the lip-sync duration.")
-            if provider == 'magic-hour' and not (is_tts or is_lip_sync):
+            if is_ai_edit:
+                from ai_video_edit import enabled as edit_enabled
+                if not edit_enabled():
+                    raise ValueError("AI Video Edit is unavailable.")
+                owned_video = await (await conn.execute("""SELECT duration_seconds FROM media_assets
+                    WHERE id=%s AND user_id=%s AND asset_type='source_video' AND deleted_at IS NULL
+                    FOR KEY SHARE""", (video_asset, owner))).fetchone()
+                if not owned_video:
+                    raise LookupError("Source video not found.")
+                if owned_video["duration_seconds"] != duration_seconds:
+                    raise ValueError("Review the exact uploaded clip length.")
+            if provider == 'magic-hour' and not (is_tts or is_lip_sync or is_ai_edit):
                 from magic_hour_video import enabled
                 if not enabled():raise ValueError('Magic Hour video backup is not enabled yet.')
             if credit_limit is not None and amount > credit_limit:

@@ -64,6 +64,9 @@ async def fail(generation,code):
 
 
 async def dispatch(generation):
+    if generation["generation_type"] == "ai-video-edit":
+        from ai_video_edit import dispatch as dispatch_edit
+        return await dispatch_edit(generation)
     if generation["generation_type"] == "lip-sync":
         from lip_sync import dispatch as dispatch_lip_sync
         return await dispatch_lip_sync(generation)
@@ -128,6 +131,10 @@ async def reconcile(generation):
         from lip_sync import MODEL as LIP_MODEL, quote as lip_quote
         model = LIP_MODEL
         rate = lip_quote(req["duration"])
+    elif generation["generation_type"] == "ai-video-edit":
+        from ai_video_edit import MODEL as EDIT_MODEL, quote as edit_quote
+        model = EDIT_MODEL
+        rate = edit_quote(req["duration"])
     else:
         rate = quote('magic-hour',MODEL,req['resolution'],req['duration'])
     record=provider_costs.estimate_generation_cost(generation_id=job,provider='magic-hour',model=model,
