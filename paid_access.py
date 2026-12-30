@@ -35,13 +35,14 @@ AI_EDIT_TEST_GRANTS = {
 AI_EDIT_TEST_KEY = 'closed-testing:2026-12-30:ai-video-edit:142'
 AI_EDIT_TEST_AMOUNT = Decimal('142')
 
-# Owner approved this one existing edit grant for all creation tools on Dec 30.
-# At approval the exact paired receipt was verified: 142 available, zero
-# reserved, lifetime consumption 409. Do not reclassify it as a purchase or
-# allow any other grant; count all subsequent consumption/reservations against
-# the single allowance, including Director planning and direct picture charges.
+# Owner separately approved these exact existing edit grants for all creation tools.
+# Each had 142 unused edit credits and zero reserved at approval. Count all subsequent
+# consumption/reservations against each single allowance; never treat a grant
+# as a purchase or extend eligibility to another grant or account.
 SHARED_EDIT_GRANT_BASELINES = {
     'b7983f99-6c54-43e6-abad-a09e66d7cea5': Decimal('409'),
+    'e9e20683-8830-439a-a416-187650950b0f': Decimal('469'),
+    'a94efe31-ccdc-43b3-ab2c-57986b3065c7': Decimal('546'),
 }
 
 
