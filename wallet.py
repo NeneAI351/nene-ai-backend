@@ -41,5 +41,5 @@ async def get_paid_wallet(user_id: str = Depends(authenticated_user_id)):
     async with database._pool.connection() as conn:
         async with conn.transaction():
             row = await (await conn.execute("SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE", (user_id,))).fetchone()
-            paid, video = await spendable_balances(conn,user_id,row)
-    return {"ok":True,"paid_available_credits":str(paid),"video_available_credits":str(video),"free_generation":False}
+            paid, video, edit = await spendable_balances(conn,user_id,row,include_ai_edit=True)
+    return {"ok":True,"paid_available_credits":str(paid),"video_available_credits":str(video),"ai_video_edit_available_credits":str(edit),"free_generation":False}

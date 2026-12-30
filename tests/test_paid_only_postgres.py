@@ -814,3 +814,74 @@ async def test_dec30_exact_142_credit_grant_is_strictly_owner_bound(paid_db,case
             await database.execute('DELETE FROM users WHERE id=%s',(owner,))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['approved','wrong_id','wrong_operation','wrong_amount','wrong_key','missing_operation','wrong_account'])
+async def test_ai_edit_specific_test_grant_isolated(paid_db, monkeypatch, case):
+    from paid_access import AI_EDIT_TEST_GRANTS, AI_EDIT_TEST_KEY
+    from wallet import get_paid_wallet
+    user = paid_db
+    ledger_id, op_id = str(uuid.uuid4()), str(uuid.uuid4())
+    approved_user = str(uuid.uuid4()) if case == 'wrong_account' else user
+    monkeypatch.setitem(AI_EDIT_TEST_GRANTS, approved_user, (ledger_id, op_id))
+    await fund_paid(user,'40')
+    amount = Decimal(141 if case == 'wrong_amount' else 142)
+    key = 'unapproved:edit' if case == 'wrong_key' else AI_EDIT_TEST_KEY
+    await database.execute('UPDATE wallets SET available_credits=available_credits+%s,lifetime_bonus=lifetime_bonus+%s WHERE user_id=%s',(amount,amount,user))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',%s,%s,%s)""",
+        (str(uuid.uuid4()) if case=='wrong_id' else ledger_id,user,amount,amount+40,key))
+    if case!='missing_operation':
+        await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+            VALUES (%s,%s,%s,'tester_bonus',%s)""",
+            (str(uuid.uuid4()) if case=='wrong_operation' else op_id,user,key,amount))
+    balance=await get_paid_wallet(user)
+    assert Decimal(balance['paid_available_credits'])==40
+    assert Decimal(balance['video_available_credits'])==40
+    assert Decimal(balance['ai_video_edit_available_credits'])==(182 if case=='approved' else 40)
+
+
+@pytest.mark.asyncio
+async def test_ai_edit_specific_grant_reserve_release_capture(paid_db, monkeypatch):
+    from paid_access import AI_EDIT_TEST_GRANTS, AI_EDIT_TEST_KEY
+    from wallet import get_paid_wallet
+    import ai_video_edit
+    user=paid_db
+    ledger_id, op_id, asset_id = (str(uuid.uuid4()) for _ in range(3))
+    monkeypatch.setitem(AI_EDIT_TEST_GRANTS, user, (ledger_id, op_id))
+    monkeypatch.setattr(ai_video_edit,'enabled',lambda: True)
+    monkeypatch.setattr(ai_video_edit,'quote',lambda duration: {'recommended_credits':142,'model':ai_video_edit.MODEL,'resolution':ai_video_edit.RESOLUTION})
+    await fund_paid(user,'40')
+    await database.execute('UPDATE wallets SET available_credits=available_credits+142,lifetime_bonus=lifetime_bonus+142 WHERE user_id=%s',(user,))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',142,182,%s)""",(ledger_id,user,AI_EDIT_TEST_KEY))
+    await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',142)""",(op_id,user,AI_EDIT_TEST_KEY))
+    # This is the disposable PostgreSQL fixture. Apply the already-live additive source schema.
+    await database.execute('ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS duration_seconds NUMERIC(8,4)')
+    await database.execute('ALTER TABLE media_assets DROP CONSTRAINT IF EXISTS media_assets_asset_type_check')
+    await database.execute("ALTER TABLE media_assets ADD CONSTRAINT media_assets_asset_type_check CHECK (asset_type IN ('source_image','source_video'))")
+    try:
+        await database.execute("""INSERT INTO media_assets(id,user_id,asset_type,object_key,content_type,size_bytes,duration_seconds)
+            VALUES (%s,%s,'source_video',%s,'video/mp4',1024,6)""",(asset_id,user,'source-videos/'+asset_id+'.mp4'))
+        kwargs=dict(prompt='change color',provider='magic-hour',model=ai_video_edit.MODEL,resolution=ai_video_edit.RESOLUTION,
+                    duration_seconds=6,generation_type='ai-video-edit',source_video_id=asset_id,credit_limit=Decimal(142))
+        results=await asyncio.gather(*(generation_service.create_reserved_generation(user,'edit-grant-'+str(i),**kwargs) for i in range(2)),return_exceptions=True)
+        accepted=[r for r in results if isinstance(r,dict)]
+        assert len(accepted)==1
+        assert sum(isinstance(r,generation_service.InsufficientCredits) for r in results)==1
+        balance=await get_paid_wallet(user)
+        assert Decimal(balance['paid_available_credits'])==40
+        assert Decimal(balance['video_available_credits'])==40
+        assert Decimal(balance['ai_video_edit_available_credits'])==40
+        await wallet_store.wallet_release(user,Decimal(142),accepted[0]['generation_id'],'edit-grant-failure')
+        assert Decimal((await get_paid_wallet(user))['ai_video_edit_available_credits'])==182
+        job=await generation_service.create_reserved_generation(user,'edit-grant-retry',**kwargs)
+        await wallet_store.wallet_capture(user,Decimal(142),job['generation_id'],'edit-grant-success')
+        balance=await get_paid_wallet(user)
+        assert Decimal(balance['ai_video_edit_available_credits'])==40
+        assert Decimal(balance['paid_available_credits'])==40
+        assert Decimal(balance['video_available_credits'])==40
+    finally:
+        await database.execute('DELETE FROM media_assets WHERE id=%s',(asset_id,))
+        await database.execute('ALTER TABLE media_assets DROP CONSTRAINT IF EXISTS media_assets_asset_type_check')
+        await database.execute("ALTER TABLE media_assets ADD CONSTRAINT media_assets_asset_type_check CHECK (asset_type IN ('source_image'))")

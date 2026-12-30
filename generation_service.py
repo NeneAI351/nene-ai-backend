@@ -13,7 +13,7 @@ from typing import Any
 
 import database
 import generation_outbox
-from paid_access import VIDEO_TYPES, VOICE_TEST_ACCOUNT, VOICE_TEST_TYPES, paid_available, video_available
+from paid_access import VIDEO_TYPES, VOICE_TEST_ACCOUNT, VOICE_TEST_TYPES, paid_available, video_available, ai_edit_available
 from account_agreement_store import require_account_agreement
 from pricing import quote as pricing_quote
 
@@ -311,7 +311,7 @@ async def create_reserved_generation(
             available = Decimal(wallet["available_credits"])
             reserved = Decimal(wallet["reserved_credits"])
             owner_voice_test = owner == VOICE_TEST_ACCOUNT and generation_type in VOICE_TEST_TYPES
-            balance_for_job = video_available if generation_type in VIDEO_TYPES or owner_voice_test else paid_available
+            balance_for_job = ai_edit_available if is_ai_edit else (video_available if generation_type in VIDEO_TYPES or owner_voice_test else paid_available)
             if amount <= 0 or await balance_for_job(conn, owner, wallet) < amount:
                 raise InsufficientCredits("Insufficient paid credits. Purchase credits before generating.")
             available -= amount

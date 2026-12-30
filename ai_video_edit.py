@@ -114,14 +114,14 @@ async def upload(request: Request, file: UploadFile=File(...), duration: int=For
     try:q=quote(duration)
     except (ValueError,KeyError):raise HTTPException(422,'Choose a supported clip length.') from None
     if q['recommended_credits']>credit_limit:raise HTTPException(409,'The price changed. Review again.')
-    # Check actual paid eligibility before allocating CPU or uploading.
-    from paid_access import paid_available
+    # Check actual edit eligibility before allocating CPU or uploading.
+    from paid_access import ai_edit_available
     from account_agreement_store import require_account_agreement
     async with database._pool.connection() as conn:
         async with conn.transaction():
             await require_account_agreement(conn,owner)
             wallet=await (await conn.execute('SELECT available_credits,reserved_credits,lifetime_consumed FROM wallets WHERE user_id=%s FOR UPDATE',(owner,))).fetchone()
-            if not wallet or await paid_available(conn,owner,wallet)<q['recommended_credits']:
+            if not wallet or await ai_edit_available(conn,owner,wallet)<q['recommended_credits']:
                 raise HTTPException(402,'Not enough eligible credits for this edit.')
     try:
         data=await file.read(MAX_BYTES+1)
