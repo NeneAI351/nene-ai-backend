@@ -507,11 +507,14 @@ async def run_worker() -> None:
         worker_id = f"{socket.gethostname()}-{uuid.uuid4()}"
         logger.info("Generation worker started with id %s", worker_id)
         assembly = asyncio.create_task(consume_story_assemblies(worker_id, stop))
+        import ai_video_edit
+        edit_cleanup = asyncio.create_task(ai_video_edit.cleanup_loop(stop))
         try:
             await consume_events(worker_id, stop)
         finally:
             stop.set()
             await assembly
+            await edit_cleanup
     finally:
         for sig in registered:
             loop.remove_signal_handler(sig)
