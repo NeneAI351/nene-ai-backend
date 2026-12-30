@@ -888,7 +888,7 @@ async def test_ai_edit_specific_grant_reserve_release_capture(paid_db, monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('valid_receipt',[True,False])
-@pytest.mark.parametrize('historical_consumed',[409,469])
+@pytest.mark.parametrize('historical_consumed',[409,469,546])
 async def test_owner_shared_creation_grant_is_single_exact_allowance(paid_db,monkeypatch,valid_receipt,historical_consumed):
     from paid_access import AI_EDIT_TEST_GRANTS, AI_EDIT_TEST_KEY, SHARED_EDIT_GRANT_BASELINES
     from wallet import get_paid_wallet
@@ -950,3 +950,10 @@ def test_zion_shared_grant_uses_existing_exact_receipts():
     owner='e9e20683-8830-439a-a416-187650950b0f'
     assert AI_EDIT_TEST_GRANTS[owner] == ('eaec401f-e114-4e9e-8da6-ce03711e27ad','90ad8546-26dd-4660-8aa0-ca270e86cb50')
     assert SHARED_EDIT_GRANT_BASELINES[owner] == Decimal(469)
+
+
+def test_ezekiel_shared_grant_uses_existing_exact_receipts():
+    from paid_access import AI_EDIT_TEST_GRANTS, SHARED_EDIT_GRANT_BASELINES
+    owner='a94efe31-ccdc-43b3-ab2c-57986b3065c7'
+    assert AI_EDIT_TEST_GRANTS[owner] == ('a7c5f531-3793-4b91-aee7-86cc002c9392','edf10a6f-9439-4225-8efa-d686373433eb')
+    assert SHARED_EDIT_GRANT_BASELINES[owner] == Decimal(546)
