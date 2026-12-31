@@ -109,7 +109,13 @@ async def retry_scene(story_id: uuid.UUID, scene_index: int, body: SceneRetry, r
 @router.get("")
 async def list_stories(limit: int=Query(default=30,ge=1,le=100), user_id: str=Depends(get_authenticated_user_id)):
     if not database.database_configured(): raise _unavailable()
-    try: return {"items":await story_store.list_stories(user_id,limit)}
+    try:
+        items=await story_store.list_stories(user_id,limit)
+        import media_retention
+        states=await media_retention.states_for(user_id,"story",[r["id"] for r in items])
+        for item in items:
+            if states.get(item["id"],{}).get("state") in ("deleting","purged"):item["cloud_expired"]=True
+        return {"items":items}
     except RuntimeError: raise _unavailable()
 
 @router.post("",status_code=201)
@@ -132,6 +138,9 @@ async def read_story(story_id: uuid.UUID,user_id: str=Depends(get_authenticated_
     try: story=await story_store.get_story(user_id,str(story_id))
     except RuntimeError: raise _unavailable()
     if story is None: raise HTTPException(status_code=404,detail="Story not found.")
+    import media_retention
+    recovery=await media_retention.state_for(user_id,"story",str(story_id))
+    if recovery and recovery["state"] in ("deleting","purged"):story["cloud_expired"]=True
     return story
 
 @router.put("/{story_id}/scenes")
@@ -203,6 +212,8 @@ async def story_video_playback(story_id: uuid.UUID,user_id: str=Depends(get_auth
     except RuntimeError: raise _unavailable()
     if not story: raise HTTPException(status_code=404,detail="Completed story video not found.")
     if not story.get("final_object_key"): raise HTTPException(status_code=404,detail="Final video is not ready.")
+    import media_retention
+    await media_retention.require_available(user_id,"story",str(story_id))
     try:
         url=await __import__("asyncio").to_thread(media_storage.create_signed_download_url,story["final_object_key"])
     except media_storage.MediaStorageNotConfigured:

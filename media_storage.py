@@ -5,6 +5,7 @@ Buckets must remain private; clients receive only short-lived presigned GET URLs
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import socket
@@ -108,6 +109,10 @@ def upload_video_file(path: str, generation_id: str) -> dict[str, str | int]:
     key = f"generations/{generation_uuid}/video.mp4"
     client = _client()
     with open(path, "rb") as body:
+        digest = hashlib.file_digest(body, "sha256").hexdigest()
+        body.seek(0)
+        if os.fstat(body.fileno()).st_size != size:
+            raise ValueError("Video changed during verification.")
         client.put_object(
             Bucket=_storage_config()["bucket"],
             Key=key,
@@ -116,7 +121,7 @@ def upload_video_file(path: str, generation_id: str) -> dict[str, str | int]:
             ContentType="video/mp4",
             ContentDisposition="inline; filename=\"nene-video.mp4\"",
             CacheControl="private, no-store",
-            Metadata={"generation-id": generation_uuid},
+            Metadata={"generation-id": generation_uuid, "sha256": digest},
         )
     return {"object_key": key, "content_type": "video/mp4", "size_bytes": size}
 
@@ -167,7 +172,7 @@ def upload_source_image(raw: bytes, owner_id: str, asset_id: str) -> dict[str, s
         Bucket=cfg["bucket"], Key=key, Body=raw, ContentLength=len(raw),
         ContentType=content_type, ContentDisposition="inline",
         CacheControl="private, no-store",
-        Metadata={"owner-id": owner, "asset-id": asset},
+        Metadata={"owner-id": owner, "asset-id": asset, "sha256": hashlib.sha256(raw).hexdigest()},
     )
     return {"object_key": key, "content_type": content_type, "size_bytes": len(raw)}
 
