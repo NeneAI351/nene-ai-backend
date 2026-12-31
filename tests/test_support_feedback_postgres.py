@@ -151,3 +151,71 @@ async def test_restricted_backend_role_has_no_auth_schema_access(feedback_db):
             assert set(sessions[0])=={"session_id","user_id","factor_id","aal"}
             assert len(factors)==1 and str(factors[0]["factor_id"])==factor
             assert set(factors[0])=={"factor_id","user_id"}
+
+
+@pytest.mark.asyncio
+async def test_owner_analytics_real_gate_aggregate_and_no_mutation(feedback_db):
+    """No production calls; all records are disposable synthetic fixtures."""
+    import wallet_store, payments, director
+    c,state,owner,reporter,other,sid,factor=feedback_db
+    url="/api/account/support-admin/analytics"
+    await wallet_store.initialize_wallet_schema()
+    await payments.initialize_payment_schema()
+    await director.initialize_director_schema()
+    # Ordinary and unlocked-without-step-up accounts cannot view aggregates.
+    assert (await c.get(url)).status_code==403
+    state["user"]=owner
+    state["claims"]={"session_id":sid,"aal":"aal1"}
+    assert (await c.get(url)).status_code==403
+    await database.execute("INSERT INTO support_admin_factors(user_id,factor_id) VALUES(%s,%s)",(owner,factor))
+    await database.execute("UPDATE auth.sessions SET aal='aal2' WHERE id=%s",(sid,))
+    state["claims"]={"session_id":sid,"aal":"aal2","amr":[{"method":"totp","timestamp":time.time()}]}
+    before=await c.get(url)
+    assert before.status_code==200,before.text
+    assert before.headers["cache-control"]=="private, no-store"
+    before=before.json()["analytics"]
+    assert len(before["daily"])==7
+    gid,pid=str(uuid.uuid4()),str(uuid.uuid4())
+    ref="analytics-fixture-"+uuid.uuid4().hex
+    try:
+        await database.execute("""INSERT INTO generations(id,user_id,provider,generation_type,status,request)
+            VALUES(%s,%s,'fixture','text-to-video','succeeded','{}')""",(gid,reporter))
+        await database.execute("""INSERT INTO director_plans(id,user_id,request_key,request_hash,brief,status)
+            VALUES(%s,%s,%s,'fixture','{}','succeeded')""",(pid,other,str(uuid.uuid4())))
+        await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount,generation_id)
+            VALUES(%s,%s,'analytics-capture','capture',142,%s)""",(str(uuid.uuid4()),reporter,gid))
+        await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,operation_key,metadata)
+            VALUES(%s,%s,'photo_design_charge',-30,'analytics-photo','{}')""",(str(uuid.uuid4()),other))
+        await database.execute("""INSERT INTO payment_orders(id,user_id,provider,mode,reference,package_id,amount_kobo,
+            currency,credits,status,provider_transaction_id,paid_at)
+            VALUES(%s,%s,'paystack','live',%s,'starter',500000,'NGN',400,'success',%s,NOW())""",(str(uuid.uuid4()),reporter,ref,ref))
+        await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,operation_key,metadata)
+            VALUES(%s,%s,'purchase',400,%s,jsonb_build_object('provider','paystack','reference',%s::text))""",
+            (str(uuid.uuid4()),reporter,'payment:'+ref,ref))
+        response=await c.get(url)
+        assert response.status_code==200,response.text
+        assert response.headers["cache-control"]=="private, no-store"
+        a=response.json()["analytics"]
+        assert a["generation_jobs"]==before["generation_jobs"]+1
+        assert a["succeeded_jobs"]==before["succeeded_jobs"]+1
+        assert a["creation_active_accounts"]==before["creation_active_accounts"]+2
+        assert a["successful_director_plans"]==before["successful_director_plans"]+1
+        assert a["charged_photo_edits"]==before["charged_photo_edits"]+1
+        from decimal import Decimal
+        assert Decimal(a["credits_consumed"])==Decimal(before["credits_consumed"])+172
+        assert int(a["paystack_gross_kobo"])==int(before["paystack_gross_kobo"])+500000
+        assert a["paystack_receipts"]==before["paystack_receipts"]+1
+        assert reporter not in response.text and other not in response.text and ref not in response.text
+        assert (await c.get(url+"?period=30d")).status_code==200
+        assert len((await c.get(url+"?period=30d")).json()["analytics"]["daily"])==30
+        assert (await c.get(url+"?period=90d")).status_code==422
+        assert (await database.fetch_one("SELECT amount FROM wallet_operations WHERE user_id=%s AND operation_key='analytics-capture'",(reporter,)))["amount"]==142
+        state["claims"]["amr"][0]["timestamp"]=time.time()-601
+        assert (await c.get(url)).status_code==403
+        state["claims"]["amr"][0]["timestamp"]=time.time()
+        await database.execute("UPDATE auth.sessions SET factor_id=%s WHERE id=%s",(str(uuid.uuid4()),sid))
+        assert (await c.get(url)).status_code==403
+        await database.execute("DELETE FROM auth.sessions WHERE id=%s",(sid,))
+        assert (await c.get(url)).status_code==403
+    finally:
+        await database.execute("DELETE FROM generations WHERE id=%s",(gid,))

@@ -49,7 +49,7 @@ async def test_all_feedback_and_admin_routes_require_real_authenticated_identity
     rid=str(uuid.uuid4())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as c:
         for method,path,body in [
-            ("GET","support-admin/access",None),("POST","support-admin/reports/search",{}),
+            ("GET","support-admin/access",None),("GET","support-admin/analytics",None),("POST","support-admin/reports/search",{}),
             ("GET","support-admin/reports/"+rid,None),("GET","support-admin/reports/"+rid+"/screenshot",None),
             ("PATCH","support-admin/reports/"+rid,{"status":"closed"}),("GET","feedback/"+rid+"/screenshot",None),
             ("POST","feedback",{"request_id":rid,"message":"test","category":"problem"})]:
