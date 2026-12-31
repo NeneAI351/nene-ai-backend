@@ -100,7 +100,7 @@ def test_private_source_image_upload_uses_owner_scoped_key(monkeypatch):
     assert calls[0]["Bucket"] == "nene-private-test"
     assert calls[0]["Key"] == result["object_key"]
     assert calls[0]["CacheControl"] == "private, no-store"
-    assert calls[0]["Metadata"] == {"owner-id": owner, "asset-id": asset}
+    assert calls[0]["Metadata"] == {"owner-id": owner, "asset-id": asset, "sha256": __import__("hashlib").sha256(b"\xff\xd8\xff" + b"jpeg").hexdigest()}
 
 
 def test_signed_source_image_url_rejects_video_and_arbitrary_keys():
