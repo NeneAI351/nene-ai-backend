@@ -47,6 +47,42 @@ SHARED_EDIT_GRANT_BASELINES = {
 
 
 
+# Dec 31: the owner approved the exact 30 remaining older tester credits
+# for Ezekiel's current shared allowance. Bind this to the five original
+# immutable receipts (576 total; 546 consumed before the 142 grant).
+# This changes eligibility only, not the wallet, purchases, or grant amount.
+SHARED_EXISTING_OLDER_RECEIPTS = {
+    'a94efe31-ccdc-43b3-ab2c-57986b3065c7': (
+        ('edc319c5-5bd3-4c03-a22a-97df7cc901b8','e3d4292c-61fa-433d-92e5-6344c27bbe15',284),
+        ('887ddcf3-728d-4bf3-9191-01a81f057ecc','1a979d8f-6c91-4453-8808-b06f9b1c9f39',90),
+        ('53788f49-5087-4049-8e56-c86d392dd5e9','3426f8b6-a72f-4078-8204-4073b66d574e',112),
+        ('4f68332c-6321-4c21-8625-0338fcf0a778','87b3bf4c-c6fa-4fdb-97df-5616336d709c',60),
+        ('80ddfbe3-ea60-4191-aca9-05c3d617ff62','dfa59fac-4f68-4b17-9a30-720f936c28bf',30),
+    ),
+}
+
+
+async def shared_existing_older_budget(conn, user_id, baseline):
+    receipts = SHARED_EXISTING_OLDER_RECEIPTS.get(str(user_id))
+    if not receipts:
+        return Decimal('0')
+    ledger_ids, operation_ids, amounts = zip(*receipts)
+    current_grant_id = AI_EDIT_TEST_GRANTS[str(user_id)][0]
+    verified = await (await conn.execute("""
+        SELECT COUNT(*) AS n, COALESCE(SUM(l.amount),0) AS total
+        FROM unnest(%s::uuid[],%s::uuid[],%s::numeric[]) AS approved(ledger_id,operation_id,amount)
+        JOIN credit_ledger l ON l.id=approved.ledger_id AND l.amount=approved.amount
+        JOIN wallet_operations o ON o.user_id=l.user_id AND o.operation_key=l.operation_key
+          AND o.id=approved.operation_id AND o.amount=l.amount
+        JOIN credit_ledger current_grant ON current_grant.id=%s AND current_grant.user_id=l.user_id
+        WHERE l.user_id=%s AND l.entry_type='bonus' AND o.operation_type='tester_bonus'
+          AND l.created_at<current_grant.created_at
+        """,(list(ledger_ids),list(operation_ids),list(amounts),current_grant_id,user_id))).fetchone()
+    if verified['n'] != len(receipts) or Decimal(verified['total']) != sum(amounts):
+        return Decimal('0')
+    return max(Decimal('0'), min(Decimal('30'), Decimal(verified['total'])-baseline))
+
+
 async def ai_edit_test_budget(conn, user_id: str):
     approved = AI_EDIT_TEST_GRANTS.get(str(user_id))
     if not approved:
@@ -319,7 +355,8 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
         # Generation captures, direct charges and planning share these wallet
         # counters and the same lock. Use the greater of recorded edit use
         # and all consumption after the verified baseline.
-        edit_used = min(AI_EDIT_TEST_AMOUNT, max(
+        combined_limit = AI_EDIT_TEST_AMOUNT + await shared_existing_older_budget(conn,user_id,baseline)
+        edit_used = min(combined_limit, max(
             edit_used, Decimal('0'),
             wallet['lifetime_consumed'] + wallet['reserved_credits'] - baseline))
         # Conservatively respect any subsequent explicit promotional revocation.
@@ -332,7 +369,7 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
               AND r.entry_type='tester_bonus_revocation' AND r.amount<0""",
             (approved[0], user_id))).fetchone()
         revoked = max(Decimal('0'), Decimal(revoked_row['revoked']))
-        edit_remaining = max(Decimal('0'), AI_EDIT_TEST_AMOUNT - edit_used - revoked)
+        edit_remaining = max(Decimal('0'), combined_limit - edit_used - revoked)
     net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits'] + edit_used
     cap = max(Decimal('0'), wallet['available_credits'] - edit_remaining)
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))
