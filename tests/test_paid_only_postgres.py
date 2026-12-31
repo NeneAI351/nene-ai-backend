@@ -957,3 +957,52 @@ def test_ezekiel_shared_grant_uses_existing_exact_receipts():
     owner='a94efe31-ccdc-43b3-ab2c-57986b3065c7'
     assert AI_EDIT_TEST_GRANTS[owner] == ('a7c5f531-3793-4b91-aee7-86cc002c9392','edf10a6f-9439-4225-8efa-d686373433eb')
     assert SHARED_EDIT_GRANT_BASELINES[owner] == Decimal(546)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('receipt_valid',[True,False])
+async def test_exact_existing_older_30_is_shared_once_without_minting(paid_db,monkeypatch,receipt_valid):
+    from paid_access import AI_EDIT_TEST_GRANTS, AI_EDIT_TEST_KEY, SHARED_EDIT_GRANT_BASELINES, SHARED_EXISTING_OLDER_RECEIPTS
+    from wallet import get_paid_wallet
+    user=paid_db
+    old_ids=[(str(uuid.uuid4()),str(uuid.uuid4()),amount) for amount in (284,90,112,60,30)]
+    new_ledger,new_op=str(uuid.uuid4()),str(uuid.uuid4())
+    monkeypatch.setitem(AI_EDIT_TEST_GRANTS,user,(new_ledger,new_op))
+    monkeypatch.setitem(SHARED_EDIT_GRANT_BASELINES,user,Decimal(546))
+    monkeypatch.setitem(SHARED_EXISTING_OLDER_RECEIPTS,user,tuple(old_ids))
+    await wallet_store.ensure_wallet(user)
+    for i,(ledger,operation,amount) in enumerate(old_ids):
+        key='older-receipt:'+str(i)
+        await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key,created_at)
+          VALUES (%s,%s,'bonus',%s,%s,%s,NOW()-interval '1 day')""",(ledger,user,amount,amount,key))
+        await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+          VALUES (%s,%s,%s,'tester_bonus',%s)""",(operation if receipt_valid or i!=4 else str(uuid.uuid4()),user,key,amount))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',142,172,%s)""",(new_ledger,user,AI_EDIT_TEST_KEY))
+    await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',142)""",(new_op,user,AI_EDIT_TEST_KEY))
+    await database.execute('UPDATE wallets SET available_credits=142,lifetime_bonus=718,lifetime_consumed=576 WHERE user_id=%s',(user,))
+    async def check(total,allowed):
+        b=await get_paid_wallet(user)
+        assert Decimal((await wallet_store.wallet_balance(user))['wallet']['available_credits'])==Decimal(total)
+        assert {Decimal(b[k]) for k in ('paid_available_credits','video_available_credits','ai_video_edit_available_credits')}=={Decimal(allowed)}
+    await check(142,142 if receipt_valid else 112)
+    if not receipt_valid:return
+    # Subsequent use counts once from the combined single wallet.
+    await database.execute('UPDATE wallets SET available_credits=112,lifetime_consumed=606 WHERE user_id=%s',(user,))
+    await check(112,112)
+    await database.execute('UPDATE wallets SET available_credits=0,reserved_credits=112 WHERE user_id=%s',(user,))
+    await check(0,0)
+    await database.execute('UPDATE wallets SET available_credits=112,reserved_credits=0 WHERE user_id=%s',(user,))
+    await check(112,112)
+    await database.execute('UPDATE wallets SET available_credits=0,lifetime_consumed=718 WHERE user_id=%s',(user,))
+    await check(0,0)
+    await database.execute('UPDATE wallets SET available_credits=50,lifetime_bonus=768 WHERE user_id=%s',(user,))
+    await check(50,0)
+
+
+def test_exact_older_30_approval_applies_only_to_ezekiel():
+    from paid_access import SHARED_EXISTING_OLDER_RECEIPTS
+    owner='a94efe31-ccdc-43b3-ab2c-57986b3065c7'
+    assert set(SHARED_EXISTING_OLDER_RECEIPTS)=={owner}
+    assert len(SHARED_EXISTING_OLDER_RECEIPTS[owner])==5
+    assert sum(r[2] for r in SHARED_EXISTING_OLDER_RECEIPTS[owner])==576
