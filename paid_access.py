@@ -105,6 +105,38 @@ async def ai_edit_test_budget(conn, user_id: str):
     return amount-used, used
 
 
+# Exact, owner-requested 144-credit test grant. It is shared across tools,
+# never a paid purchase. The existing 200 wallet credits are not altered.
+OWNER_SHARED_GRANT = (
+    '99744e93-6ef2-44a5-8e87-8f9f1f9ab532',
+    '96cf3be5-8c4c-4da7-a7a9-4f60c8d46bf3',
+    'e5f72d2c-09a4-4de4-a89c-6932cd749ed3',
+    'owner-test:2026-12-31:144:Sentinel_e4205a3afbd081918fe484ddcd69b13d',
+    Decimal('144'), Decimal('2890'),
+)
+
+
+async def owner_shared_remaining(conn, user_id, wallet):
+    owner, ledger_id, operation_id, key, amount, baseline = OWNER_SHARED_GRANT
+    if str(user_id) != owner:
+        return Decimal('0')
+    grant = await (await conn.execute("""
+        SELECT l.amount, COALESCE((SELECT SUM(-r.amount) FROM credit_ledger r
+          WHERE r.user_id=l.user_id AND r.created_at>=l.created_at
+            AND r.entry_type='tester_bonus_revocation' AND r.amount<0),0) AS revoked
+        FROM credit_ledger l JOIN wallet_operations o USING (user_id,operation_key)
+        WHERE l.user_id=%s AND l.id=%s AND o.id=%s
+          AND l.operation_key=%s AND l.amount=%s AND l.entry_type='bonus'
+          AND o.operation_type='tester_bonus' AND o.amount=l.amount
+        """, (user_id,ledger_id,operation_id,key,amount))).fetchone()
+    if not grant:
+        return Decimal('0')
+    consumed = max(Decimal('0'),wallet['lifetime_consumed']+wallet['reserved_credits']-baseline)
+    return max(Decimal('0'), min(wallet['available_credits'],
+        amount-consumed-max(Decimal('0'), Decimal(grant['revoked']))))
+
+
+
 async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edit=False):
     rows = await (await conn.execute("""WITH purchases AS (
         SELECT COALESCE(SUM(l.amount),0) AS purchased FROM credit_ledger l
@@ -379,10 +411,11 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
         # reserves/deducts from the same locked wallet, not two allowances.
         paid = min(wallet['available_credits'], paid + edit_remaining)
         video = min(wallet['available_credits'], video + edit_remaining)
+    owner_remaining = await owner_shared_remaining(conn,user_id,wallet)
     if include_ai_edit:
         edit = max(Decimal('0'), min(wallet['available_credits'], paid + (Decimal('0') if shared else edit_remaining)))
-        return paid, video, edit
-    return paid, video
+        return max(paid,owner_remaining), max(video,owner_remaining), max(edit,owner_remaining)
+    return max(paid,owner_remaining), max(video,owner_remaining)
 
 
 async def paid_available(conn, user_id: str, wallet: dict) -> Decimal:
