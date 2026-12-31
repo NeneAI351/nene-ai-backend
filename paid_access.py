@@ -105,14 +105,14 @@ async def ai_edit_test_budget(conn, user_id: str):
     return amount-used, used
 
 
-# Exact, owner-requested 144-credit test grant. It is shared across tools,
-# never a paid purchase. The existing 200 wallet credits are not altered.
+# Exact existing owner-requested 200-credit test grant, approved across tools.
+# This is eligibility only, not a paid purchase or a new grant.
 OWNER_SHARED_GRANT = (
     '99744e93-6ef2-44a5-8e87-8f9f1f9ab532',
-    '96cf3be5-8c4c-4da7-a7a9-4f60c8d46bf3',
-    'e5f72d2c-09a4-4de4-a89c-6932cd749ed3',
-    'owner-test:2026-12-31:144:Sentinel_e4205a3afbd081918fe484ddcd69b13d',
-    Decimal('144'), Decimal('2890'),
+    '13712345-7e5a-4bac-b95d-cfea5cdfbeb4',
+    '670b080d-affc-45af-9fc3-b7ee52d273d1',
+    'owner-test:2026-12-30:200:Sentinel_6b2d11645e6c8191bf335ec56a253004',
+    Decimal('200'), Decimal('2890'),
 )
 
 
