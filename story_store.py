@@ -164,6 +164,10 @@ async def save_scenes(user_id: str, story_id: str, scenes: list[dict[str,Any]]) 
 async def link_scene_generation(user_id: str, story_id: str, scene_index: int, generation_id: str) -> bool:
     async with database._pool.connection() as conn:
         async with conn.transaction():
+            import media_retention
+            if media_retention.enabled():
+                if not await media_retention.owner_fence(conn,user_id): return False
+                if not await media_retention.can_reference(conn,user_id,generation_id): return False
             owned = await (await conn.execute("SELECT id FROM generations WHERE id=%s AND user_id=%s",(generation_id,user_id))).fetchone()
             if not owned:
                 return False

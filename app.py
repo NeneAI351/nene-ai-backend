@@ -125,6 +125,8 @@ app.include_router(ai_video_edit.router)
 app.include_router(account_privacy.router)
 app.include_router(editor_exports.router)
 app.include_router(photo_design.router)
+import media_retention
+app.include_router(media_retention.router)
 app.include_router(projects_router)
 app.include_router(characters_router)
 app.include_router(stories_router)
@@ -165,6 +167,7 @@ async def _startup_database():
             await account_privacy.initialize_schema()
             await editor_exports.initialize_schema()
             await photo_design.initialize_schema()
+            await media_retention.initialize_schema()
         if credit_confirmations.configuration():
             app.state.credit_confirmation_task = asyncio.create_task(credit_confirmations.run())
         app.state.payment_reconciliation_task = asyncio.create_task(reconcile_pending_payments())
@@ -959,7 +962,7 @@ async def create_generation_endpoint(
 
 
 @app.get("/api/generations")
-async def list_completed_videos(request: Request):
+async def list_completed_videos(request: Request, include_expired: bool = False):
     await enforce_rate_limit(request, bucket="generation-library", limit=30, window_seconds=60)
     owner = await get_authenticated_user_id(request)
     if not database_configured():
@@ -972,6 +975,10 @@ async def list_completed_videos(request: Request):
            ORDER BY updated_at DESC, id DESC LIMIT 50""",
         (owner,),
     )
+    recovery = await media_retention.states_for(owner, "video", [r["id"] for r in rows])
+    if recovery:
+        rows = [{**r, "cloud_expired": True} if recovery.get(r["id"], {}).get("state") in ("deleting", "purged") else r
+                for r in rows if include_expired or recovery.get(r["id"], {}).get("state") not in ("deleting", "purged")]
     return JSONResponse({"videos": rows}, headers={"Cache-Control": "private, no-store"})
 
 
@@ -1051,6 +1058,7 @@ async def get_generation_media_url(generation_id: str, request: Request):
     if not object_key:
         # Identical response for unknown, non-owned, unfinished, and non-stored jobs.
         raise HTTPException(status_code=404, detail="Completed media not found.")
+    await media_retention.require_available(owner_id, "video", parsed_id)
     try:
         from media_storage import create_signed_download_url
         signed_url = await asyncio.to_thread(create_signed_download_url, object_key, 300)

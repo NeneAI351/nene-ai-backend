@@ -154,6 +154,8 @@ async def generate(body: EditRequest, request: Request, owner: str = Depends(get
             if not row:
                 raise HTTPException(404, "Photo edit not found.")
             if row["result_key"]:
+                import media_retention
+                await media_retention.require_available(owner,"photo",quote_id,conn)
                 return public_edit(row)
             if not row["valid"]:
                 raise HTTPException(410, "The quote expired. Review the credit cost again.")
@@ -209,13 +211,19 @@ async def delete_edit(edit_id: uuid.UUID, owner: str = Depends(get_authenticated
 
 
 @router.get("/edits")
-async def saved_edits(owner: str = Depends(get_authenticated_user_id), offset: Annotated[int, Query(ge=0)] = 0):
+async def saved_edits(owner: str = Depends(get_authenticated_user_id), offset: Annotated[int, Query(ge=0)] = 0, include_expired: bool = False):
     rows = await database.fetch_all(
         """SELECT id,result_key FROM photo_design_quotes WHERE user_id=%s AND result_key IS NOT NULL
            ORDER BY expires_at DESC, id DESC LIMIT 51 OFFSET %s""", (owner, offset),
     )
-    return {"edits": [public_edit(row) for row in rows[:50]],
-            "next_offset": offset + 50 if len(rows) > 50 else None}
+    import media_retention
+    states=await media_retention.states_for(owner,"photo",[str(r["id"]) for r in rows[:50]])
+    edits=[]
+    for row in rows[:50]:
+        if states.get(str(row["id"]),{}).get("state") in ("deleting","purged"):
+            if include_expired: edits.append({"id":str(row["id"]),"cloud_expired":True})
+        else: edits.append(public_edit(row))
+    return {"edits": edits,"next_offset": offset + 50 if len(rows) > 50 else None}
 
 
 async def cleanup_expired_quotes():
