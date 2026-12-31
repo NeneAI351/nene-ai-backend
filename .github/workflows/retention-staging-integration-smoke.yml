@@ -1,0 +1,38 @@
+name: Isolated retention storage integration
+on:
+  push:
+    branches: ["test/retention-pilot-real-s3-dec31"]
+permissions:
+  contents: read
+jobs:
+  retention-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nene
+          POSTGRES_PASSWORD: retention_verification_only
+          POSTGRES_DB: nene_retention_verify
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nene -d nene_retention_verify"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://nene:retention_verification_only@localhost:5432/nene_retention_verify
+      PYTHONPATH: .
+      NENE_ENV: staging
+      NENE_RETENTION_SMOKE_CONFIRM: STAGING-ONLY
+      NENE_MEDIA_BUCKET: ${{ secrets.NENE_MEDIA_BUCKET }}
+      NENE_MEDIA_REGION: ${{ secrets.NENE_MEDIA_REGION }}
+      NENE_MEDIA_ENDPOINT: ${{ secrets.NENE_MEDIA_ENDPOINT }}
+      NENE_MEDIA_ACCESS_KEY_ID: ${{ secrets.NENE_MEDIA_ACCESS_KEY_ID }}
+      NENE_MEDIA_SECRET_ACCESS_KEY: ${{ secrets.NENE_MEDIA_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python scripts/retention_staging_integration_smoke.py
