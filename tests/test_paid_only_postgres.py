@@ -1006,3 +1006,36 @@ def test_exact_older_30_approval_applies_only_to_ezekiel():
     assert set(SHARED_EXISTING_OLDER_RECEIPTS)=={owner}
     assert len(SHARED_EXISTING_OLDER_RECEIPTS[owner])==5
     assert sum(r[2] for r in SHARED_EXISTING_OLDER_RECEIPTS[owner])==576
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('valid',[True,False])
+async def test_owner_200_exact_shared_receipt(paid_db,monkeypatch,valid):
+    import paid_access
+    from wallet import get_paid_wallet
+    user=paid_db
+    ledger,operation,key=str(uuid.uuid4()),str(uuid.uuid4()),'owner-exact-test'
+    monkeypatch.setattr(paid_access,'OWNER_SHARED_GRANT',
+        (user,ledger,operation,key,Decimal(200),Decimal(2890)))
+    await wallet_store.ensure_wallet(user)
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after,operation_key)
+        VALUES (%s,%s,'bonus',200,200,%s)""",(ledger,user,key))
+    await database.execute("""INSERT INTO wallet_operations(id,user_id,operation_key,operation_type,amount)
+        VALUES (%s,%s,%s,'tester_bonus',200)""",(operation if valid else str(uuid.uuid4()),user,key))
+    async def check(balance,consumed,reserved,expected):
+        await database.execute("""UPDATE wallets SET available_credits=%s, lifetime_bonus=2690,
+            lifetime_consumed=%s, reserved_credits=%s WHERE user_id=%s""",(balance,consumed,reserved,user))
+        b=await get_paid_wallet(user)
+        assert {Decimal(b[k]) for k in ('paid_available_credits','video_available_credits','ai_video_edit_available_credits')}=={Decimal(expected)}
+    await check(200,2890,0,200 if valid else 0)
+    if not valid:return
+    await check(170,2920,0,170)
+    await check(0,2920,170,0)
+    await check(170,2920,0,170)
+    await check(50,3090,0,0)
+    await check(170,2920,0,170)
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after)
+        VALUES (%s,%s,'tester_bonus_revocation',-30,140)""",(str(uuid.uuid4()),user))
+    await check(140,2920,0,140)
+    assert await paid_access.owner_shared_remaining(None,str(uuid.uuid4()),{})==0
+
