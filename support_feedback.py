@@ -262,6 +262,35 @@ PROJECTION = """id, COALESCE(feedback_category,kind) AS category, rating,status,
                 screenshot_jpeg IS NOT NULL AS has_screenshot"""
 
 
+@router.get("/support-admin/analytics")
+async def admin_analytics(request: Request, response: Response,
+                          period: Literal["7d", "30d"] = "7d",
+                          user_id: str = Depends(get_authenticated_user_id)):
+    """Aggregate operational records only; never expose account/transaction details."""
+    if user_id != OWNER_ID:
+        raise HTTPException(403, "Admin access is unavailable.")
+    require_database()
+    # Share the existing durable admin-list budget. No analytics telemetry,
+    # new schema, roles, RLS grants, or unauthenticated routes are introduced.
+    await enforce_rate_limit(request, user_id=user_id, bucket="support-admin-list", limit=30, window_seconds=60)
+    from owner_analytics import read_owner_analytics
+    try:
+        async with database._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute("SET LOCAL statement_timeout = '3000ms'")
+                await admin_context(conn, request, user_id)
+                snapshot = await read_owner_analytics(conn, 7 if period == "7d" else 30)
+                # Recheck the existing step-up verification before disclosure.
+                remaining = await admin_context(conn, request, user_id)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Private analytics is temporarily unavailable. Try again later.") from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"analytics": snapshot,"remaining_seconds": remaining}
+
+
 @router.post("/support-admin/reports/search")
 async def list_admin_reports(request: Request, body: AdminSearch, user_id: str = Depends(get_authenticated_user_id)):
     # Search terms stay in the request body rather than URLs and access logs.
