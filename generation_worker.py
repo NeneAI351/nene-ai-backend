@@ -506,6 +506,9 @@ async def run_worker() -> None:
             await account_privacy.initialize_schema()
             import media_retention
             await media_retention.initialize_schema()
+        else:
+            import media_retention
+            await media_retention.load_existing_schema()
         worker_id = f"{socket.gethostname()}-{uuid.uuid4()}"
         logger.info("Generation worker started with id %s", worker_id)
         assembly = asyncio.create_task(consume_story_assemblies(worker_id, stop))

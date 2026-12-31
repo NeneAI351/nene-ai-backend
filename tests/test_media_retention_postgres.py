@@ -205,3 +205,26 @@ async def test_controlled_production_pilot_never_removes_other_accounts_or_when_
     assert (await m.state_for(u,"video",cid))["state"]=="purged"
     async with database._pool.connection() as conn:
         assert not await m.can_reference(conn,u,cid)
+
+
+@pytest.mark.asyncio
+async def test_separate_storage_migration_runtime_role_no_ddl(ctx,monkeypatch):
+    u,v,objects,removed,video=ctx
+    from pathlib import Path
+    migration=Path("scripts/media_retention_schema.sql").read_text()
+    # Test on the disposable DB only. Role has the production permission shape.
+    await database.execute("""DO $$ BEGIN
+        IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='nene_api') THEN CREATE ROLE nene_api NOLOGIN; END IF;
+    END $$;""")
+    await database.execute(migration)
+    async with database._pool.connection() as conn:
+      async with conn.transaction():
+        await conn.execute("SET LOCAL ROLE nene_api")
+        async def read(sql,params=()):
+            return await (await conn.execute(sql,params)).fetchone()
+        monkeypatch.setattr(database,"fetch_one",read)
+        monkeypatch.setattr(m,"_ready",False)
+        await m.load_existing_schema()
+        assert m._ready
+        assert (await read("SELECT count(*) AS n FROM media_retention_intents"))["n"]>=0
+        assert (await read("SELECT NOT has_table_privilege(current_user,'public.media_retention_receipts','DELETE') AS restricted"))["restricted"]

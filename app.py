@@ -168,6 +168,10 @@ async def _startup_database():
             await editor_exports.initialize_schema()
             await photo_design.initialize_schema()
             await media_retention.initialize_schema()
+        else:
+            # The restricted production runtime may only inspect a separate
+            # owner-applied storage migration; do not enable general DDL.
+            await media_retention.load_existing_schema()
         if credit_confirmations.configuration():
             app.state.credit_confirmation_task = asyncio.create_task(credit_confirmations.run())
         app.state.payment_reconciliation_task = asyncio.create_task(reconcile_pending_payments())
