@@ -99,6 +99,28 @@ DO $$ BEGIN
 END $$;
 """
 
+async def load_existing_schema():
+    """Runtime role checks only; never run DDL when migrations are disabled."""
+    global _ready
+    _ready=False
+    if database._pool is None:return
+    try:
+        row=await database.fetch_one("""
+          SELECT coalesce(has_table_privilege(current_user,to_regclass('public.media_retention_intents'),'SELECT'),false)
+             AND coalesce(has_table_privilege(current_user,to_regclass('public.media_retention_intents'),'INSERT'),false)
+             AND coalesce(has_table_privilege(current_user,to_regclass('public.media_retention_intents'),'UPDATE'),false)
+             AND coalesce(has_table_privilege(current_user,to_regclass('public.media_retention_receipts'),'SELECT'),false)
+             AND coalesce(has_table_privilege(current_user,to_regclass('public.media_retention_receipts'),'INSERT'),false)
+             AND EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('public.media_retention_intents') AND relrowsecurity)
+             AND EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('public.media_retention_receipts') AND relrowsecurity)
+             AS present
+        """)
+        _ready=bool(row and row["present"])
+        log.info("Media recovery state: schema_ready=%s scheduling=%s cleanup=%s",_ready,enabled(),cleanup_enabled())
+    except Exception:
+        log.warning("Media recovery schema check deferred; scheduling and removal remain disabled.")
+
+
 async def initialize_schema():
     global _ready
     if database._pool is None:return
