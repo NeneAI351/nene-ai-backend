@@ -1,51 +1,69 @@
-"""Isolated synthetic Movie Studio assembly benchmark, no user data/network/provider."""
+"""One synthetic full-hour low-scratch verification. No private users, DB, or providers."""
 from pathlib import Path
-import concurrent.futures, hashlib, json, shutil, subprocess, tempfile, time, uuid
-from render import Workflows, Retry, TaskContext
-from movie_assembly import MoviePlan, MovieScene, assemble_movie, digest, estimate_scratch_bytes
+from render import Workflows,Retry,TaskContext
+from movie_assembly import MoviePlan,MovieScene,digest
+from movie_assembly_2g import render_chapter,final_stream,MIN_FREE,aggregate_check
+from movie_remote_checkpoints_2g import commit_chapter,restore_file
+import json,shutil,subprocess,tempfile,time,hashlib,uuid
 
-app = Workflows(default_retry=Retry(max_retries=0, wait_duration_ms=1000, backoff_scaling=1.0), default_timeout=1800, default_plan="2c-4g")
+app=Workflows(default_retry=Retry(max_retries=0,wait_duration_ms=1000),default_plan="2c-4g",default_timeout=1800)
+class SyntheticBlobStore:
+    """Only a diagnostic stand-in; no remote creds or user data."""
+    def __init__(self,root):self.root=root;root.mkdir()
+    def put_chunk(self,key,data,h):
+        if hashlib.sha256(data).hexdigest()!=h:raise ValueError("Bad checkpoint")
+        path=self.root/h
+        if path.exists():
+            if path.read_bytes()!=data:raise ValueError("Mismatch")
+        else:path.write_bytes(data)
+    def get_chunk(self,key):return (self.root/key[-64:]).read_bytes()
 
-def run_diagnostic(scene_count=120):
-    if scene_count not in (10,120): raise ValueError("invalid diagnostic size")
-    started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="nene-movie-diagnostic-") as tmp:
-        base = Path(tmp)
-        sources = base / "sources"; sources.mkdir()
-        checkpoints = base / "checkpoints"
-        initial_free = shutil.disk_usage(base).free
-        def make(i):
-            r,g,b=40+(i%5)*43,40+(i//5%5)*43,40+(i//25%5)*43
-            path=sources/f"scene-{i:03}.mp4"
-            duration=29.75 if i%20==0 else 30.25 if i%20==1 else 30
-            cmd=["ffmpeg","-v","error","-nostdin","-y","-f","lavfi","-i",f"color=c=0x{r:02x}{g:02x}{b:02x}:s=320x180:r=12:d={duration}"]
-            if i%10==0: cmd += ["-f","lavfi","-i","sine=frequency=700:sample_rate=48000:duration=2","-map","0:v:0","-map","1:a:0","-c:a","aac","-ac","2"]
-            else: cmd += ["-map","0:v:0","-an"]
-            cmd += ["-c:v","libx264","-preset","ultrafast","-threads","1","-pix_fmt","yuv420p","-movflags","+faststart",str(path)]
-            subprocess.run(cmd,check=True,timeout=90,capture_output=True)
-            return MovieScene(i,str(uuid.uuid5(uuid.NAMESPACE_URL,f"nene-smoke-scene-{i}")),path.name,digest(path),preserve_audio=i!=0)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            scenes=tuple(pool.map(make,range(scene_count)))
-        plan=MoviePlan(str(uuid.uuid4()),str(uuid.uuid4()),scenes)
-        print(json.dumps({"source_clips":scene_count,"scratch_required":estimate_scratch_bytes(plan,1024**3),"scratch_available":initial_free}),flush=True)
-        def progress(event): print(json.dumps(event),flush=True)
-        try:
-            assemble_movie(plan,sources,checkpoints,workers=2,interrupt_after_chapters=1,progress=progress)
-        except InterruptedError: pass
-        else: raise AssertionError("checkpoint interruption not exercised")
-        result=assemble_movie(plan,sources,checkpoints,workers=2,progress=progress)
-        replay=assemble_movie(plan,sources,checkpoints,workers=1)
-        assert result["chapters_reused"]==1 and result["chapters_rendered"]==scene_count//10-1
-        assert result["duration_seconds"]==scene_count*30 and result["video_frames"]==scene_count*720
-        assert replay["chapters_rendered"]==0 and replay["sha256"]==result["sha256"]
-        out={k:v for k,v in result.items() if k!="movie_path"}
-        out.update({"elapsed_seconds":round(time.monotonic()-started,2),"source_count":scene_count,"scratch_initial_bytes":initial_free,"checkpoint_resume":True,"replay_no_render":True,"provider_calls":0,"user_credits_spent":0})
-        print(json.dumps(out),flush=True)
-        return out
+def run_trial(count=120):
+    if count not in (10,120):raise ValueError("Bad diagnostic count")
+    start=time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="nene-lowdisk-test-") as tmp:
+        root=Path(tmp);start_free=shutil.disk_usage(root).free
+        if start_free<MIN_FREE:raise ValueError("Too little scratch")
+        print(json.dumps({"scratch_initial_bytes":start_free,"scenes":count}),flush=True)
+        templates=[]
+        for i in range(3):
+            p=root/f"source-{i}.mp4"
+            # Moving diagnostic patterns, not AI generation or user media.
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-f","lavfi","-i",f"testsrc2=s=320x180:r=12:d=30","-f","lavfi","-i",f"sine=frequency={420+i*90}:sample_rate=48000:duration=30","-vf",f"hue=h={i*45}","-map","0:v:0","-map","1:a:0","-c:v","libx264","-preset","ultrafast","-threads","1","-c:a","aac","-ac","2","-movflags","+faststart",str(p)],check=True,timeout=90,capture_output=True)
+            templates.append(p)
+        scenes=tuple(MovieScene(i,str(uuid.uuid5(uuid.NAMESPACE_DNS,f"nene-lowdisk-{i}")),f"scene-{i:03}.mp4",digest(templates[i%3])) for i in range(count))
+        owner=str(uuid.uuid4());movie=str(uuid.uuid4());plan=MoviePlan(owner,movie,scenes)
+        job={"owner_id":owner,"movie_id":movie,"fingerprint":plan.fingerprint}
+        store=SyntheticBlobStore(root/"checkpoint-blobs")
+        committed={};lowest=start_free
+        def live():return time.monotonic()-start<1700
+        def fetch(scene,target,max_bytes,hb):
+            if not hb():raise InterruptedError("Timed out")
+            src=templates[scene.index%3]
+            if src.stat().st_size>max_bytes:raise ValueError("Source too large")
+            shutil.copyfile(src,target)
+        def record(index,manifest):
+            if index in committed and committed[index]!=manifest:return False
+            committed[index]=manifest;return True
+        for i in range(len(plan.chapters())):
+            d=root/f"chapter-{i}"
+            receipt=render_chapter(plan,i,d,fetch,live)
+            commit_chapter(job,plan,i,receipt,d,store,record,live)
+            shutil.rmtree(d)
+            lowest=min(lowest,shutil.disk_usage(root).free)
+            print(json.dumps({"chapters_committed":i+1,"total":len(plan.chapters()),"elapsed_seconds":round(time.monotonic()-start,2),"scratch_free":lowest}),flush=True)
+        receipts=[committed[i]["receipt"] for i in range(len(committed))]
+        def restore(i,kind,path,expected_bytes,expected_sha,hb):
+            return restore_file(job,i,kind,path,committed[i],store,expected_bytes,expected_sha,hb)
+        estimated=aggregate_check(plan,receipts)
+        final=final_stream(plan,receipts,root/"final",restore,live,timeout=max(1,min(1200,1700-(time.monotonic()-start))))
+        assert abs(final["duration_seconds"]-count*30)<.1 and final["video_frames"]==count*720
+        assert len(committed)==count//10
+        result={k:v for k,v in final.items() if k!="movie_path"}
+        result.update({"elapsed_seconds":round(time.monotonic()-start,2),"source_count":count,"chapters":len(committed),"scratch_initial_bytes":start_free,"scratch_free_after_chapters_min":lowest,"aggregate_cap_estimate":estimated,"checkpoint_integrity_verified":True,"diagnostic_simulated_remote_storage":True,"provider_calls":0,"user_credits_spent":0})
+        print(json.dumps(result),flush=True);return result
 
-@app.task(name="movie_hour_diagnostic",timeout_seconds=1800,plan="2c-4g",retry=Retry(max_retries=0,wait_duration_ms=1000,backoff_scaling=1.0))
-def movie_hour_diagnostic(ctx:TaskContext)->dict:
-    return run_diagnostic(120)
+@app.task(name="movie_hour_diagnostic",retry=Retry(max_retries=0,wait_duration_ms=1000),timeout_seconds=1800,plan="2c-4g")
+def movie_hour_diagnostic(ctx:TaskContext)->dict:return run_trial(120)
 
-if __name__=="__main__":
-    app.start()
+if __name__=="__main__":app.start()
