@@ -243,6 +243,9 @@ async def create_reserved_generation(
                       AND generation_type IN ('text-to-video','image-to-video','audio-to-video','lip-sync') FOR KEY SHARE""", (video_asset, owner))).fetchone()
                 if not owned_video:
                     raise LookupError("Source video not found.")
+                import media_retention
+                if not await media_retention.can_reference(conn,owner,video_asset):
+                    raise ValueError("Online recovery has ended. Use a video saved on your device.")
                 if not isinstance(owned_video["duration"], (int, float)) or owned_video["duration"] < duration_seconds:
                     raise ValueError("Choose a video at least as long as the lip-sync duration.")
             if is_ai_edit:
