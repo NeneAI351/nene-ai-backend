@@ -178,8 +178,15 @@ async def generate(body: EditRequest, request: Request, owner: str = Depends(get
                 row["result_key"] = asset["object_key"]
                 await conn.execute("UPDATE photo_design_quotes SET result_key=%s WHERE id=%s", (row["result_key"], quote_id))
                 return public_edit(row)
-            except PhotoEditError:
-                raise HTTPException(502, "The photo edit failed. No credits were charged.") from None
+            except PhotoEditError as error:
+                # The existing transaction settles only after successful storage.
+                reason = {
+                    "safety": (422, "This edit could not be completed under our content guidelines."),
+                    "image": (422, "This photo could not be processed. Choose a clear JPG, PNG or WEBP photo."),
+                    "temporary": (503, "The photo editor is temporarily busy or unavailable. Please try later."),
+                    "rejected": (422, "The photo editor could not accept this request. Check the photo and edit instructions."),
+                }.get(error.category, (502, "The photo edit failed."))
+                raise HTTPException(reason[0], reason[1] + " No credits were charged.") from None
 
 
 @router.post("/edits/{edit_id}/save")
