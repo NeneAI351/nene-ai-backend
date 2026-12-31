@@ -1034,8 +1034,8 @@ async def test_owner_144_exact_shared_receipt(paid_db,monkeypatch,valid):
     await check(314,2920,0,114)
     await check(200,3034,0,0)
     await check(314,2920,0,114)
-    await database.execute("""INSERT INTO credit_ledger(user_id,entry_type,amount,balance_after)
-        VALUES (%s,'tester_bonus_revocation',-30,284)""",(user,))
+    await database.execute("""INSERT INTO credit_ledger(id,user_id,entry_type,amount,balance_after)
+        VALUES (%s,%s,'tester_bonus_revocation',-30,284)""",(str(uuid.uuid4()),user))
     await check(284,2920,0,84)
     assert await paid_access.owner_shared_remaining(None,str(uuid.uuid4()),{})==0
 
