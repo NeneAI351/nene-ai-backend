@@ -237,6 +237,18 @@ async def jan1_shared_entitlement(conn, user_id, wallet, used_for_video, edit_us
         key=JAN1_SHARED_KEY, amount=amount, owners=JAN1_SHARED_AMOUNTS)
 
 
+# One additional exact owner-authorized shared tester grant, independent of the
+# morning's seven-credit receipt. Only the paired server-side records enable it.
+JAN1_EXTRA_SHARED_KEY = "closed-testing:2027-01-01:zion-shared-30"
+JAN1_EXTRA_SHARED_OWNERS = frozenset({
+    "7de2d26c21bbcf452c48a19f0dc9adeae8fa3d116ccd27802973d6f4ed8aed33",
+})
+
+async def jan1_extra_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used):
+    return await dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used,
+        key=JAN1_EXTRA_SHARED_KEY, amount=Decimal("30"), owners=JAN1_EXTRA_SHARED_OWNERS)
+
+
 async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edit=False):
     rows = await (await conn.execute("""WITH purchases AS (
         SELECT COALESCE(SUM(l.amount),0) AS purchased FROM credit_ledger l
@@ -506,6 +518,9 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
     jan1_offset, jan1_floors = await jan1_shared_entitlement(conn,user_id,wallet,used_for_video,edit_used)
     shared_floors = tuple(max(a,b) for a,b in zip(shared_floors,jan1_floors))
     shared_offset += jan1_offset
+    extra_offset, extra_floors = await jan1_extra_shared_entitlement(conn,user_id,wallet,used_for_video,edit_used)
+    shared_floors = tuple(max(a,b) for a,b in zip(shared_floors,extra_floors))
+    shared_offset += extra_offset
     net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits'] + edit_used + shared_offset
     cap = max(Decimal('0'), wallet['available_credits'] - edit_remaining)
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))
