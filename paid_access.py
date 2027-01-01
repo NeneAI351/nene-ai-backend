@@ -166,8 +166,9 @@ DEC31_SHARED_OWNERS = frozenset({
     "dc49b28388a91b3ff3e86cf39d6b3b04578ce5a18a474cd3546d7a33200a9ffe",
 })
 
-async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used):
-    if sha256(str(user_id).encode()).hexdigest() not in DEC31_SHARED_OWNERS:
+async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used, *, key=DEC31_SHARED_KEY, amount=DEC31_SHARED_AMOUNT, owners=None):
+    owners = DEC31_SHARED_OWNERS if owners is None else owners
+    if sha256(str(user_id).encode()).hexdigest() not in owners:
         return Decimal("0"), (Decimal("0"),)*3
     row = await (await conn.execute("""
         SELECT l.metadata->'credit_floor' AS baseline,
@@ -176,11 +177,11 @@ async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_u
               AND r.entry_type='tester_bonus_revocation' AND r.amount<0),0) AS revoked
         FROM credit_ledger l JOIN wallet_operations o USING(user_id,operation_key)
         WHERE l.user_id=%s AND l.operation_key=%s AND l.entry_type='bonus'
-          AND l.amount=30 AND o.operation_type='tester_bonus' AND o.amount=l.amount
+          AND l.amount=%s AND o.operation_type='tester_bonus' AND o.amount=l.amount
           AND l.metadata->>'scope'='all_creation_tools'
           AND o.result->>'scope'='all_creation_tools'
           AND l.metadata->'credit_floor'=o.result->'credit_floor'
-        """,(user_id,DEC31_SHARED_KEY))).fetchone()
+        """,(user_id,key,amount))).fetchone()
     if not row:
         return Decimal("0"), (Decimal("0"),)*3
     try:
@@ -196,7 +197,7 @@ async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_u
         delta=wallet["lifetime_consumed"]+wallet["reserved_credits"]-values["consumed"]-values["reserved"]
         if delta<0:
             raise ValueError("invalid wallet counter")
-        allowance=max(Decimal("0"),DEC31_SHARED_AMOUNT-min(DEC31_SHARED_AMOUNT,max(Decimal("0"),Decimal(row["revoked"]))))
+        allowance=max(Decimal("0"),amount-min(amount,max(Decimal("0"),Decimal(row["revoked"]))))
         consumed=min(allowance,delta)
         # Old receipt accounting may already credit some subsequent usage. Do
         # not double-credit that usage when preserving later paid purchases.
@@ -209,6 +210,31 @@ async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_u
         return offset, floors
     except (KeyError,ValueError,TypeError,ArithmeticError,AttributeError):
         return Decimal("0"),(Decimal("0"),)*3
+
+
+# Exact Jan 1 top-ups for the existing closed-testing cohort. A separately
+# verified receipt is required; no new purchases or account permissions.
+JAN1_SHARED_KEY = "closed-testing:2027-01-01:photo-test-topup"
+JAN1_SHARED_AMOUNTS = {
+    "61d182994ebd6e532ad522ec7ffa2beae1db0d9122a6eb034f0d769cfda603f5": Decimal("30"),
+    "8db5846883e7bffd691fdc7b30edbaac389d02060f2cc56317b9289b413e584c": Decimal("30"),
+    "2366f6e7990247f4ba86dc77ed598d207fdd3325bd9c2cb704c237d1ce476d09": Decimal("30"),
+    "6b20a878dcb6091263bba9b109187b0f6c3a7e247fa9f94a8d94531de3ffff06": Decimal("30"),
+    "98f22d5e51d129d20c29c96d2819312ccd4d69ff8001011056b9f673a844305b": Decimal("30"),
+    "00f9c3df98fe1d6cfd84a26e9524f1c307bfc04db6e2e78a87a391a9fca3079c": Decimal("30"),
+    "dc49b28388a91b3ff3e86cf39d6b3b04578ce5a18a474cd3546d7a33200a9ffe": Decimal("30"),
+    "b870595db579c97a24f902421d96953c0f6f173027cf396c566e63f69e74a55d": Decimal("30"),
+    "738a65137b60e0ecebf8d048511310073dbcdbb3e9d94d284eb294f902152558": Decimal("30"),
+    "033eb7dc688c05b9559fffe7d03421ee89551eb988419d25e4d54f1f1994ce7b": Decimal("30"),
+    "7de2d26c21bbcf452c48a19f0dc9adeae8fa3d116ccd27802973d6f4ed8aed33": Decimal("7"),
+}
+
+async def jan1_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used):
+    amount = JAN1_SHARED_AMOUNTS.get(sha256(str(user_id).encode()).hexdigest())
+    if amount is None:
+        return Decimal("0"), (Decimal("0"),)*3
+    return await dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used,
+        key=JAN1_SHARED_KEY, amount=amount, owners=JAN1_SHARED_AMOUNTS)
 
 
 async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edit=False):
@@ -477,6 +503,9 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
         revoked = max(Decimal('0'), Decimal(revoked_row['revoked']))
         edit_remaining = max(Decimal('0'), combined_limit - edit_used - revoked)
     shared_offset, shared_floors = await dec31_shared_entitlement(conn,user_id,wallet,used_for_video,edit_used)
+    jan1_offset, jan1_floors = await jan1_shared_entitlement(conn,user_id,wallet,used_for_video,edit_used)
+    shared_floors = tuple(max(a,b) for a,b in zip(shared_floors,jan1_floors))
+    shared_offset += jan1_offset
     net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits'] + edit_used + shared_offset
     cap = max(Decimal('0'), wallet['available_credits'] - edit_remaining)
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))
