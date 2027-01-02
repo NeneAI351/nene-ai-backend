@@ -120,6 +120,7 @@ async def list_stories(limit: int=Query(default=30,ge=1,le=100), user_id: str=De
 
 @router.post("",status_code=201)
 async def create_story(body: StoryCreate,user_id: str=Depends(get_authenticated_user_id)):
+    if "_movie_parent" in body.character_lock: raise HTTPException(status_code=422,detail="Reserved story setting.")
     if not database.database_configured(): raise _unavailable()
     title=body.title.strip(); prompt=body.prompt.strip()
     if not title or not prompt: raise HTTPException(status_code=422,detail="Title and prompt cannot be blank.")

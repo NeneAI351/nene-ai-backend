@@ -245,7 +245,7 @@ async def manifest_for(owner):
 
 def owned_prefixes(owner,manifest):
     owner=str(uuid.UUID(owner))
-    return [f'source-images/{owner}/',f'source-speech/{owner}/',f'source-videos/{owner}/']+[f'generations/{uuid.UUID(i)}/' for i in manifest.get('generation_ids',[])]
+    return [f'source-images/{owner}/',f'source-speech/{owner}/',f'source-videos/{owner}/',f'movie-studio/{owner}/',f'movie-checkpoints/{owner}/']+[f'generations/{uuid.UUID(i)}/' for i in manifest.get('generation_ids',[])]
 
 def purge_private_prefixes(owner,manifest):
     client=media_storage._client();cfg=media_storage._storage_config()
@@ -310,6 +310,9 @@ async def process_deletion(job):
                     # generations.user_id is SET NULL, so explicitly erase it,
                     # including prompts/results, before deleting the user row.
                     await conn.execute('DELETE FROM generations WHERE user_id=%s',(owner,))
+                    # Movie Studio's independent queue references its parent with RESTRICT.
+                    from movie_lifecycle import remove_movie_rows
+                    await remove_movie_rows(conn,owner)
                     await conn.execute('DELETE FROM users WHERE id=%s',(owner,))
             if not job.get('auth_deleted'):
                 await delete_identity(owner)

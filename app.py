@@ -39,6 +39,7 @@ from projects import router as projects_router
 from characters import router as characters_router
 from stories import router as stories_router
 import story_store
+import movie_studio
 import speech_assets
 import speech_synthesis
 import subtitle_translation
@@ -130,6 +131,9 @@ app.include_router(media_retention.router)
 app.include_router(projects_router)
 app.include_router(characters_router)
 app.include_router(stories_router)
+app.include_router(movie_studio.router)
+import movie_storage_api
+app.include_router(movie_storage_api.router)
 app.include_router(director_router)
 app.include_router(provider_router)
 
@@ -172,6 +176,13 @@ async def _startup_database():
             # The restricted production runtime may only inspect a separate
             # owner-applied storage migration; do not enable general DDL.
             await media_retention.load_existing_schema()
+        if movie_studio.enabled():
+            if os.getenv('NENE_MOVIE_STUDIO_SCHEMA_MIGRATION_ENABLED','').lower()=='true':
+                await movie_studio.initialize_schema()
+            else:
+                await movie_studio.load_existing_schema()
+        if movie_studio.available() and os.getenv("NENE_MOVIE_STUDIO_PARENT_LOOP_ON_API","").lower()=="true":
+            app.state.movie_studio_task=asyncio.create_task(movie_studio.worker_loop())
         if credit_confirmations.configuration():
             app.state.credit_confirmation_task = asyncio.create_task(credit_confirmations.run())
         app.state.payment_reconciliation_task = asyncio.create_task(reconcile_pending_payments())
@@ -202,6 +213,10 @@ async def _verify_production_photo_provider():
 
 @app.on_event("shutdown")
 async def _shutdown_database():
+    movie_task=getattr(app.state,"movie_studio_task",None)
+    if movie_task:
+        movie_task.cancel()
+        await asyncio.gather(movie_task,return_exceptions=True)
     payment_task = getattr(app.state, "payment_reconciliation_task", None)
     if payment_task:
         payment_task.cancel()
