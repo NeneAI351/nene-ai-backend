@@ -160,3 +160,31 @@ def test_delete_source_image_targets_only_validated_key(monkeypatch):
     key = f"source-images/{owner}/{asset}.webp"
     media_storage.delete_source_image(key)
     assert calls == [{"Bucket": "nene-private-test", "Key": key}]
+
+
+def test_bounded_recovery_reads_original_mp4_and_verifies_hash(monkeypatch):
+    import hashlib
+    import io
+    from types import SimpleNamespace
+    raw = b"\x00\x00\x00\x10ftypisom0000"
+    job = "00000000-0000-4000-8000-000000000001"
+    stream = io.BytesIO(raw)
+    monkeypatch.setattr(media_storage, "_storage_config", lambda: {"bucket": "private"})
+    def get_object(**kwargs):
+        assert kwargs == {"Bucket": "private", "Key": f"generations/{job}/video.mp4"}
+        return {"ContentLength":len(raw),"Body":stream,"Metadata":{"sha256":hashlib.sha256(raw).hexdigest()}}
+    monkeypatch.setattr(media_storage, "_client", lambda: SimpleNamespace(get_object=get_object))
+    assert media_storage.recover_video_bytes(f"generations/{job}/video.mp4", len(raw)) == raw
+    assert stream.closed
+
+
+def test_bounded_recovery_rejects_changed_bytes_and_closes_stream(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    raw = b"\x00\x00\x00\x10ftypisom0000"
+    stream = io.BytesIO(raw)
+    monkeypatch.setattr(media_storage, "_storage_config", lambda: {"bucket": "private"})
+    monkeypatch.setattr(media_storage, "_client", lambda: SimpleNamespace(get_object=lambda **_:{"ContentLength":len(raw),"Body":stream,"Metadata":{"sha256":"wrong"}}))
+    with pytest.raises(ValueError,match="integrity"):
+        media_storage.recover_video_bytes("generations/00000000-0000-4000-8000-000000000001/video.mp4",len(raw))
+    assert stream.closed

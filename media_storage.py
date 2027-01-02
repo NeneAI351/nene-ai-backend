@@ -143,6 +143,37 @@ def create_signed_download_url(object_key: str, ttl_seconds: int = SIGNED_URL_TT
     )
 
 
+# Bounded, owner-authorized fallback for saved clips whose direct storage
+# connection is unavailable. Normal signed playback remains the primary path.
+RECOVERY_MAX_BYTES = 16 * 1024 * 1024
+
+
+def recover_video_bytes(object_key: str, expected_size: int) -> bytes:
+    import uuid
+    pieces = object_key.split("/") if isinstance(object_key, str) else []
+    if (len(pieces) != 3 or pieces[0] != "generations" or
+            pieces[2] != "video.mp4" or str(uuid.UUID(pieces[1])) != pieces[1]):
+        raise ValueError("Invalid media object key.")
+    if not isinstance(expected_size, int) or not 12 <= expected_size <= RECOVERY_MAX_BYTES:
+        raise ValueError("Video is outside the recovery limit.")
+    cfg = _storage_config()
+    # The worker normally writes the exact MP4 size and SHA-256 in object metadata.
+    result = _client().get_object(Bucket=cfg["bucket"], Key=object_key)
+    body = result["Body"]
+    try:
+        if result.get("ContentLength") != expected_size:
+            raise ValueError("Stored video length differs from its receipt.")
+        raw = body.read(expected_size + 1)
+        if len(raw) != expected_size or raw[4:8] != b"ftyp":
+            raise ValueError("Stored video is incomplete or invalid.")
+        digest = result.get("Metadata", {}).get("sha256")
+        if digest and hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("Stored video integrity check failed.")
+        return raw
+    finally:
+        body.close()
+
+
 ALLOWED_IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_SOURCE_IMAGE_BYTES = 7 * 1024 * 1024
 
