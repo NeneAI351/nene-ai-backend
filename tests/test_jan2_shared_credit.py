@@ -68,3 +68,20 @@ def test_restricted_edit_balance_is_not_converted(monkeypatch):
         assert (await paid_access.jan2_shared_entitlement(conn, owner, wallet, D(100), D(0)))[1] == (D(0),D(0),D(142))
 
     asyncio.run(run())
+
+
+
+def test_new_grant_does_not_offset_previous_unspent_shared_credits_twice(monkeypatch):
+    owner = "synthetic-overlap"
+    key = sha256(owner.encode()).hexdigest()
+    monkeypatch.setattr(paid_access, "JAN2_SHARED_AMOUNTS", {key: D(112)})
+    monkeypatch.setattr(paid_access, "JAN2_PRIOR_UNSPENT_SHARED", {key: D(30)})
+    base = dict(available=30, consumed=0, reserved=0, paid=30,
+                video=30, edit=30, used_video=0, used_edit=0)
+    conn = Conn({"baseline": base, "revoked": 0})
+    async def run():
+        wallet = dict(available_credits=D(112), lifetime_consumed=D(30), reserved_credits=D(0))
+        assert await paid_access.jan2_shared_entitlement(conn, owner, wallet,D(0),D(0)) == (D(0),(D(112),)*3)
+        wallet.update(available_credits=D(82),lifetime_consumed=D(60))
+        assert await paid_access.jan2_shared_entitlement(conn, owner, wallet,D(0),D(0)) == (D(30),(D(82),)*3)
+    asyncio.run(run())
