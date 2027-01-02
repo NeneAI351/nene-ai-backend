@@ -116,6 +116,13 @@ EXPORT_SECTIONS={
  'agreements':('account_agreements','user_id','terms_version,refund_policy_version,terms_snapshot,accepted_at'),
  'support_reports':('support_reports','user_id','id,kind,message,rating,status,created_at,COALESCE(feedback_category,kind) AS category,screenshot_jpeg IS NOT NULL AS has_screenshot'),
 }
+# Optional feature-only records; existing exports are byte-for-byte unchanged
+# when the staged Movie Studio tables do not exist.
+MOVIE_EXPORT_SECTIONS={
+ 'movie_projects':('movie_studio_movies','user_id',
+    "id,title,minutes,input,status,reason,total_credits,completed_chapters,completed_scenes,created_at,updated_at,output_manifest->>'size_bytes' AS output_size_bytes,output_manifest->>'duration_seconds' AS output_duration_seconds"),
+ 'movie_chapters':('movie_studio_chapters','user_id','movie_id,chapter_index,scene_count,status'),
+}
 EXPORT_SECTION_LIMIT=500
 EXPORT_MAX_BYTES=8*1024*1024
 
@@ -127,9 +134,11 @@ async def export_account_records(owner):
             await conn.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))',(lock_key(owner),))
             state=await (await conn.execute('SELECT status FROM users WHERE id=%s',(owner,))).fetchone()
             if not state or state['status']!='active':raise HTTPException(403,'This account is no longer active.')
-            for name,(table,owner_column,columns) in EXPORT_SECTIONS.items():
+            for name,(table,owner_column,columns) in {**EXPORT_SECTIONS,**MOVIE_EXPORT_SECTIONS}.items():
                 exists=await (await conn.execute('SELECT to_regclass(%s) AS name',('public.'+table,))).fetchone()
-                if not exists['name']:unavailable.append(name);continue
+                if not exists['name']:
+                    if name not in MOVIE_EXPORT_SECTIONS:unavailable.append(name)
+                    continue
                 rows=await (await conn.execute(f'SELECT {columns} FROM {table} WHERE {owner_column}=%s LIMIT %s',(owner,EXPORT_SECTION_LIMIT+1))).fetchall()
                 if len(rows)>EXPORT_SECTION_LIMIT:
                     raise HTTPException(413,'This account needs a larger export. Use Privacy help to request a complete copy; no partial file was downloaded.')

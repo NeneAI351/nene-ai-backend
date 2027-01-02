@@ -230,3 +230,18 @@ async def test_movie_erasure_guard_and_scope(generation_service_db,monkeypatch):
             assert await (await conn.execute("SELECT 1 FROM movie_studio_movies WHERE user_id=%s AND id=%s",(other,another['id']))).fetchone()
     assert f'movie-studio/{owner}/' in owned_prefixes(owner,{}) and f'movie-checkpoints/{owner}/' in owned_prefixes(owner,{})
     assert f'movie-studio/{other}/' not in owned_prefixes(owner,{})
+
+@pytest.mark.asyncio
+async def test_movie_export_is_owner_scoped_and_omits_private_delivery_keys(generation_service_db,monkeypatch):
+    from account_privacy import export_account_records
+    await setup(monkeypatch)
+    owner=await _user_with_credits('0');other=await _user_with_credits('0')
+    one=await movie.create_plan(owner,plan('movie-export-one',5))
+    await movie.create_plan(other,movie.PlanInput(title='OTHER_PRIVATE_MOVIE',story_prompt='OTHER_PRIVATE_PROMPT',minutes=5,idempotency_key='movie-export-other'))
+    import json
+    await database.execute("UPDATE movie_studio_movies SET output_manifest=%s::jsonb WHERE id=%s",(json.dumps({'size_bytes':123,'duration_seconds':300,'chunks':[{'key':'NEVER_EXPORT_STORAGE_KEY'}]}),one['id']))
+    export=await export_account_records(owner)
+    assert [x['id'] for x in export['records']['movie_projects']]==[one['id']]
+    assert export['records']['movie_projects'][0]['output_size_bytes']=='123'
+    assert 'NEVER_EXPORT_STORAGE_KEY' not in json.dumps(export,default=str)
+    assert 'OTHER_PRIVATE_MOVIE' not in json.dumps(export,default=str)
