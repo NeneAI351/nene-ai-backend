@@ -66,4 +66,26 @@ def run_trial(count=120):
 @app.task(name="movie_hour_diagnostic",retry=Retry(max_retries=0,wait_duration_ms=1000),timeout_seconds=1800,plan="2c-4g")
 def movie_hour_diagnostic(ctx:TaskContext)->dict:return run_trial(120)
 
+from reference_frame import extract_reference
+def run_reference_trial():
+    start=time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="movie-continuity-check-") as d:
+        root=Path(d);srcs=[];digests=[]
+        for i,c in enumerate(("red","blue","green")):
+            src=root/f"synthetic-{i}.mp4"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i",f"color=c={c}:s=320x180:r=24:d=30","-c:v","libx264","-threads","1","-an","-y",str(src)],check=True,timeout=60,capture_output=True)
+            srcs.append(src);digests.append(digest(src))
+        refs={}
+        for i in range(119):
+            if time.monotonic()-start>500:raise TimeoutError("Reference diagnostic time bound")
+            j=i%3;ratio="16:9" if i%2==0 else "9:16"
+            raw=extract_reference(srcs[j],ratio,digests[j]);h=hashlib.sha256(raw).hexdigest()
+            key=(j,ratio)
+            if key in refs and refs[key]!=h:raise ValueError("Reference replay not deterministic")
+            refs[key]=h
+        return {"scene_references_verified":119,"unique_fixture_profiles":len(refs),"deterministic_replay":True,"elapsed_seconds":round(time.monotonic()-start,2),"provider_calls":0,"user_credits_spent":0,"synthetic_only":True}
+
+@app.task(name="movie_continuity_diagnostic",retry=Retry(max_retries=0,wait_duration_ms=1000),timeout_seconds=600,plan="2c-4g")
+def movie_continuity_diagnostic(ctx:TaskContext)->dict:return run_reference_trial()
+
 if __name__=="__main__":app.start()
