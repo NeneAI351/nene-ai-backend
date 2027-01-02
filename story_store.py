@@ -1,12 +1,19 @@
 """Durable, owner-scoped Story -> Video project and scene persistence."""
 from __future__ import annotations
 import json
+from contextlib import asynccontextmanager
 import uuid
 from typing import Any
 import database
 
 MAX_SCENES = 50
 MAX_SCENE_BYTES = 24_000
+
+def _movie_owned(story):
+    if not story: return False
+    lock=story.get("character_lock") or {}
+    if isinstance(lock,str): lock=json.loads(lock)
+    return bool(lock.get("_movie_parent"))
 
 async def initialize_story_schema() -> None:
     if database._pool is None:
@@ -102,12 +109,12 @@ async def create_story(user_id: str, title: str, prompt: str, project_id: str|No
 async def list_stories(user_id: str, limit: int=30) -> list[dict[str,Any]]:
     return await database.fetch_all("""SELECT id::text,project_id::text,title,prompt,status,
       final_generation_id::text,final_object_key,error_code,created_at,updated_at
-      FROM story_projects WHERE user_id=%s ORDER BY updated_at DESC LIMIT %s""",(user_id,limit))
+      FROM story_projects WHERE user_id=%s AND NOT (character_lock ? '_movie_parent') ORDER BY updated_at DESC LIMIT %s""",(user_id,limit))
 
 async def get_story(user_id: str, story_id: str) -> dict[str,Any]|None:
     story = await database.fetch_one("""SELECT id::text,user_id::text,project_id::text,title,prompt,
       character_lock,status,final_generation_id::text,final_object_key,error_code,created_at,updated_at
-      FROM story_projects WHERE id=%s AND user_id=%s""",(story_id,user_id))
+      FROM story_projects WHERE id=%s AND user_id=%s AND NOT (character_lock ? '_movie_parent')""",(story_id,user_id))
     if not story:
         return None
     story["scenes"] = await database.fetch_all("""SELECT s.id::text,s.scene_index,s.prompt,s.duration_seconds,s.generate_audio,s.sound_direction,
@@ -127,9 +134,11 @@ async def get_story(user_id: str, story_id: str) -> dict[str,Any]|None:
 async def save_scenes(user_id: str, story_id: str, scenes: list[dict[str,Any]]) -> dict[str,Any]|None:
     async with database._pool.connection() as conn:
         async with conn.transaction():
-            story = await (await conn.execute("SELECT id,status FROM story_projects WHERE id=%s AND user_id=%s FOR UPDATE",(story_id,user_id))).fetchone()
+            story = await (await conn.execute("SELECT id,status,character_lock FROM story_projects WHERE id=%s AND user_id=%s FOR UPDATE",(story_id,user_id))).fetchone()
             if not story:
                 return None
+            if _movie_owned(story):
+                raise ValueError("Movie chapters are immutable.")
             if story.get("status") != "draft":
                 raise ValueError("Scenes cannot be edited after generation starts. Create a new story plan.")
             for scene in scenes:
@@ -172,13 +181,13 @@ async def link_scene_generation(user_id: str, story_id: str, scene_index: int, g
             if not owned:
                 return False
             row = await (await conn.execute("""UPDATE story_scenes SET generation_id=%s,status='queued',updated_at=NOW()
-                WHERE story_id=%s AND user_id=%s AND scene_index=%s RETURNING id""",(generation_id,story_id,user_id,scene_index))).fetchone()
+                WHERE story_id=%s AND user_id=%s AND scene_index=%s AND NOT EXISTS (SELECT 1 FROM story_projects p WHERE p.id=story_scenes.story_id AND p.character_lock ? '_movie_parent') RETURNING id""",(generation_id,story_id,user_id,scene_index))).fetchone()
             if row:
                 await conn.execute("UPDATE story_projects SET status='generating',updated_at=NOW() WHERE id=%s AND user_id=%s",(story_id,user_id))
             return bool(row)
 
 async def delete_story(user_id: str, story_id: str) -> bool:
-    row = await database.fetch_one("DELETE FROM story_projects WHERE id=%s AND user_id=%s RETURNING id",(story_id,user_id))
+    row = await database.fetch_one("DELETE FROM story_projects WHERE id=%s AND user_id=%s AND NOT (character_lock ? '_movie_parent') RETURNING id",(story_id,user_id))
     return row is not None
 
 async def queue_assembly(user_id: str, story_id: str, idempotency_key: str, *, retry_failed: bool = True) -> dict[str,Any]|None:
@@ -188,7 +197,7 @@ async def queue_assembly(user_id: str, story_id: str, idempotency_key: str, *, r
     async with database._pool.connection() as conn:
         async with conn.transaction():
             story=await (await conn.execute("""SELECT id::text,status,final_object_key
-              FROM story_projects WHERE id=%s AND user_id=%s FOR UPDATE""",(story_id,user_id))).fetchone()
+              FROM story_projects WHERE id=%s AND user_id=%s AND NOT (character_lock ? '_movie_parent') FOR UPDATE""",(story_id,user_id))).fetchone()
             if not story:
                 return None
             if story.get("status")=="completed" and story.get("final_object_key"):
@@ -273,6 +282,8 @@ async def retry_scene(user_id, story_id, scene_index, failed_id, credit_limit):
         raise ValueError("Story generation is temporarily unavailable.")
     async with database._pool.connection() as conn:
         async with conn.transaction():
+            parent_story = await (await conn.execute("SELECT character_lock FROM story_projects WHERE id=%s AND user_id=%s FOR UPDATE",(story_id,user_id))).fetchone()
+            if _movie_owned(parent_story): raise ValueError("Movie chapter retry requires Movie Studio.")
             scene = await (await conn.execute("""SELECT generation_id::text FROM story_scenes
                 WHERE story_id=%s AND user_id=%s AND scene_index=%s FOR UPDATE""",
                 (story_id,user_id,scene_index))).fetchone()
@@ -303,7 +314,15 @@ async def retry_scene(user_id, story_id, scene_index, failed_id, credit_limit):
             await conn.execute("UPDATE story_projects SET status='generating',error_code=NULL,updated_at=NOW() WHERE id=%s AND user_id=%s",(story_id,user_id))
             return result
 
-async def generate_selected_scenes(user_id, story_id, selections):
+@asynccontextmanager
+async def _batch_connection(connection):
+    if connection is not None:
+        yield connection
+    else:
+        async with database._pool.connection() as conn:
+            yield conn
+
+async def generate_selected_scenes(user_id, story_id, selections, *, connection=None):
     """Reserve every selected NEW scene atomically; replay linked jobs without charge.
 
     The story row serializes batches across tabs/devices. Outbox jobs are not
@@ -315,12 +334,14 @@ async def generate_selected_scenes(user_id, story_id, selections):
     if os.getenv('NENE_DURABLE_GENERATION_CREATE_ENABLED','').lower() != 'true':
         raise ValueError('Story generation is temporarily unavailable.')
     results=[]
-    async with database._pool.connection() as conn:
+    async with _batch_connection(connection) as conn:
         async with conn.transaction():
             story=await (await conn.execute('SELECT character_lock,status FROM story_projects WHERE id=%s AND user_id=%s FOR UPDATE',(story_id,user_id))).fetchone()
             if not story:return None
             lock=story['character_lock']
             if isinstance(lock,str):lock=json.loads(lock)
+            if lock.get('_movie_parent') and connection is None:
+                raise ValueError('Movie chapters can only be generated through Movie Studio.')
             settings=lock.get('scene_settings',{})
             if not isinstance(settings,dict):raise ValueError('Saved scene settings are unavailable.')
             from pricing import quote
