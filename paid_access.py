@@ -166,7 +166,7 @@ DEC31_SHARED_OWNERS = frozenset({
     "dc49b28388a91b3ff3e86cf39d6b3b04578ce5a18a474cd3546d7a33200a9ffe",
 })
 
-async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used, *, key=DEC31_SHARED_KEY, amount=DEC31_SHARED_AMOUNT, owners=None):
+async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used, *, key=DEC31_SHARED_KEY, amount=DEC31_SHARED_AMOUNT, owners=None, previous_shared_remaining=Decimal('0')):
     owners = DEC31_SHARED_OWNERS if owners is None else owners
     if sha256(str(user_id).encode()).hexdigest() not in owners:
         return Decimal("0"), (Decimal("0"),)*3
@@ -198,7 +198,7 @@ async def dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_u
         if delta<0:
             raise ValueError("invalid wallet counter")
         allowance=max(Decimal("0"),amount-min(amount,max(Decimal("0"),Decimal(row["revoked"]))))
-        consumed=min(allowance,delta)
+        consumed=min(allowance,max(Decimal('0'),delta-previous_shared_remaining))
         # Old receipt accounting may already credit some subsequent usage. Do
         # not double-credit that usage when preserving later paid purchases.
         overlap=max(Decimal("0"),used_for_video-values["used_video"])+max(Decimal("0"),edit_used-values["used_edit"])
@@ -270,12 +270,18 @@ JAN2_SHARED_AMOUNTS = {
 }
 
 
+# One recipient still has the entire previously eligible 30-credit grant.
+# Allocate consumption there before offsetting this new receipt, never twice.
+JAN2_PRIOR_UNSPENT_SHARED = {"83e32fdc9b0568d1d27168ac542f572095ff90183c16ab1469526bb7dd9ef20b": Decimal("30")}
+
+
 async def jan2_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used):
     amount = JAN2_SHARED_AMOUNTS.get(sha256(str(user_id).encode()).hexdigest())
     if amount is None:
         return Decimal("0"), (Decimal("0"),)*3
     return await dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used,
-        key=JAN2_SHARED_KEY, amount=amount, owners=JAN2_SHARED_AMOUNTS)
+        key=JAN2_SHARED_KEY, amount=amount, owners=JAN2_SHARED_AMOUNTS,
+        previous_shared_remaining=JAN2_PRIOR_UNSPENT_SHARED.get(sha256(str(user_id).encode()).hexdigest(), Decimal('0')))
 
 
 async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edit=False):
