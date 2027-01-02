@@ -245,3 +245,83 @@ async def test_movie_export_is_owner_scoped_and_omits_private_delivery_keys(gene
     assert export['records']['movie_projects'][0]['output_size_bytes']=='123'
     assert 'NEVER_EXPORT_STORAGE_KEY' not in json.dumps(export,default=str)
     assert 'OTHER_PRIVATE_MOVIE' not in json.dumps(export,default=str)
+
+@pytest.mark.asyncio
+async def test_full_hour_sequential_scene_references(generation_service_db,monkeypatch):
+    """Full 120-scene DB simulation; no provider requests. Test reference receipts stand in for worker."""
+    import json,hashlib
+    from pathlib import Path
+    await setup(monkeypatch)
+    async with database._pool.connection() as conn:
+        async with conn.transaction():
+            for p in ('movie_assembly_queue.sql','movie_dispatch.sql','movie_continuity.sql'):
+                await conn.execute(Path(p).read_text())
+    await movie.load_existing_schema()
+    monkeypatch.setenv('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED','true')
+    price=movie._price();owner=await _user_with_credits(str(price*120))
+    draft=await movie.create_plan(owner,plan('continuity-hour',60))
+    mid=draft['id']
+    await movie.confirm(owner,mid,movie.ConfirmInput(quote_credits=draft['total_credits'],idempotency_key='confirm-continuity-hour'))
+    predecessor=None
+    for i in range(120):
+        # Scheduler waits for a private reference before reserving any subsequent scene.
+        for _ in range(16):
+            await movie.advance_one()
+            found=await database.fetch_all("SELECT id::text,generation_type,request FROM generations WHERE user_id=%s AND status='queued'",(owner,))
+            if found:break
+            r=await database.fetch_one("SELECT predecessor_id::text,asset_id::text,state FROM movie_scene_references WHERE movie_id=%s AND owner_id=%s AND scene_index=%s",(mid,owner,i))
+            if r and r['state']=='queued':
+                assert i>0 and r['predecessor_id']==predecessor
+                # Fixture mimics independently verified worker output. No real provider or storage.
+                aid=r['asset_id']
+                await database.execute("INSERT INTO media_assets(id,user_id,asset_type,object_key,content_type,size_bytes) VALUES(%s,%s,'source_image',%s,'image/jpeg',1024)",(aid,owner,f'source-images/{owner}/{aid}.jpg'))
+                await database.execute("UPDATE movie_scene_references SET state='ready',source_sha256=%s,frame_sha256=%s WHERE movie_id=%s AND owner_id=%s AND scene_index=%s",('a'*64,'b'*64,mid,owner,i))
+        assert len(found)==1,(i,found,await database.fetch_one('SELECT status,reason,completed_scenes,completed_chapters FROM movie_studio_movies WHERE id=%s',(mid,)),await database.fetch_all('SELECT scene_index,state,predecessor_id::text FROM movie_scene_references WHERE movie_id=%s ORDER BY scene_index DESC LIMIT 3',(mid,)))
+        job=found[0];req=job['request'];req=json.loads(req) if isinstance(req,str) else req
+        assert job['generation_type']==('text-to-video' if i==0 else 'image-to-video')
+        if i:
+            ref=await database.fetch_one("SELECT asset_id::text,predecessor_id::text FROM movie_scene_references WHERE movie_id=%s AND scene_index=%s",(mid,i))
+            assert req['source_image_id']==ref['asset_id'] and ref['predecessor_id']==predecessor and req['aspect_ratio'] is None
+        assert (await wallet(owner))['reserved_credits']==price
+        await movie.advance_one() # replay while in progress cannot reserve a second scene
+        assert (await wallet(owner))['reserved_credits']==price
+        predecessor=job['id'];assert await settle(owner)==1
+        assert (await wallet(owner))['lifetime_consumed']==price*(i+1)
+    for _ in range(16):
+        await movie.advance_one()
+        row=await database.fetch_one('SELECT * FROM movie_studio_movies WHERE id=%s',(mid,))
+        if row['status']=='ready_for_assembly':break
+    assert row['status']=='ready_for_assembly' and row['completed_scenes']==120 and row['completed_chapters']==12
+    assert len(row['source_manifest'])==120
+    assert (await wallet(owner))['reserved_credits']==0
+    assert (await database.fetch_one('SELECT count(*) AS n FROM movie_scene_references WHERE movie_id=%s',(mid,)))['n']==119
+
+@pytest.mark.asyncio
+async def test_continuity_cancel_stops_before_new_scene_reservation(generation_service_db,monkeypatch):
+    from pathlib import Path
+    await setup(monkeypatch)
+    async with database._pool.connection() as conn:
+        async with conn.transaction():
+            for p in ('movie_assembly_queue.sql','movie_dispatch.sql','movie_continuity.sql'):
+                await conn.execute(Path(p).read_text())
+    await movie.load_existing_schema()
+    monkeypatch.setenv('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED','true')
+    price=movie._price();owner=await _user_with_credits(str(price*10))
+    draft=await movie.create_plan(owner,plan('continuity-cancel',5));mid=draft['id']
+    await movie.confirm(owner,mid,movie.ConfirmInput(quote_credits=draft['total_credits'],idempotency_key='continuity-cancel-confirm'))
+    for _ in range(16):
+        await movie.advance_one()
+        if await database.fetch_one("SELECT id FROM generations WHERE user_id=%s AND status='queued'",(owner,)):break
+    assert await settle(owner)==1
+    for _ in range(16):
+        await movie.advance_one()
+        if await database.fetch_one("SELECT state FROM movie_scene_references WHERE movie_id=%s AND scene_index=1",(mid,)):break
+    assert (await wallet(owner))['reserved_credits']==0
+    await movie.cancel(owner,mid)
+    for _ in range(16):
+        await movie.advance_one()
+        row=await database.fetch_one("SELECT status FROM movie_studio_movies WHERE id=%s",(mid,))
+        if row['status']=='cancelled':break
+    assert row['status']=='cancelled'
+    assert len(await database.fetch_all("SELECT id FROM generations WHERE user_id=%s",(owner,)))==1
+    assert (await wallet(owner))['lifetime_consumed']==price

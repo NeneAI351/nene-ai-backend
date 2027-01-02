@@ -51,7 +51,7 @@ class GenerationPlan:
         if len(values)!=len(scenes):raise ValueError("incomplete price review")
         if any(n>s.credit_limit for n,s in zip(values,scenes)):raise ValueError("price changed; review before queueing")
         return sum(values,Decimal(0))
-def build_generation_plan(owner_id,movie_id,minutes,scene_prompts,quoted_caps,total_approved,aspect_ratio="16:9"):
+def build_generation_plan(owner_id,movie_id,minutes,scene_prompts,quoted_caps,total_approved,aspect_ratio="16:9",*,continuity_strategy=None):
     _id(owner_id);_id(movie_id)
     if type(minutes) is not int or minutes not in ALLOWED_MINUTES:raise ValueError("unsupported movie duration")
     if aspect_ratio not in {"16:9","9:16"}:raise ValueError("unsupported movie format")
@@ -62,6 +62,9 @@ def build_generation_plan(owner_id,movie_id,minutes,scene_prompts,quoted_caps,to
     if any(not isinstance(p,str) or not p.strip() or len(p)>12000 for p in prompts):raise ValueError("invalid scene prompt")
     if sum(caps,Decimal(0))>approved:raise ValueError("movie exceeds approved amount")
     payload={"owner":owner_id,"movie":movie_id,"minutes":minutes,"aspect":aspect_ratio,"prompts":prompts,"caps":tuple(str(x) for x in caps),"approved":str(approved)}
+    if continuity_strategy is not None:
+        if continuity_strategy!="previous_scene_frame_v1":raise ValueError("invalid movie continuity strategy")
+        payload["continuity_strategy"]=continuity_strategy
     fingerprint=sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     chapters=[]
     for start in range(0,count,CHAPTER_SCENES):

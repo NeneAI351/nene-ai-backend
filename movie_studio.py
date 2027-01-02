@@ -21,10 +21,11 @@ router=APIRouter(prefix='/api/movie-studio',tags=['movie-studio'])
 PROVIDER,MODEL,RESOLUTION='magic-hour','minimax-h3','480p'
 _schema_ready=False
 _assembly_schema_ready=False
+_continuity_schema_ready=False
 def _flag(name):return os.getenv(name,'').lower()=='true'
 def enabled():return _flag('NENE_MOVIE_STUDIO_ENABLED')
 def available():
-    return enabled() and _flag('NENE_MOVIE_STUDIO_DELIVERY_READY') and _flag('NENE_MOVIE_STUDIO_WORKER_ENABLED') and _flag('NENE_DURABLE_GENERATION_CREATE_ENABLED') and _flag('NENE_MOVIE_STUDIO_ASSEMBLY_BRIDGE_ENABLED') and _schema_ready and _assembly_schema_ready and database.database_configured()
+    return enabled() and _flag('NENE_MOVIE_STUDIO_DELIVERY_READY') and _flag('NENE_MOVIE_STUDIO_WORKER_ENABLED') and _flag('NENE_DURABLE_GENERATION_CREATE_ENABLED') and _flag('NENE_MOVIE_STUDIO_ASSEMBLY_BRIDGE_ENABLED') and _schema_ready and _assembly_schema_ready and (not _flag('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED') or (_continuity_schema_ready and not _flag('NENE_MOVIE_STUDIO_PARENT_LOOP_ON_API'))) and (os.getenv('NENE_ENV','').lower() not in ('production','prod') or (_flag('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED') and _continuity_schema_ready)) and database.database_configured()
 def _ensure():
     if not available():raise HTTPException(503,'Movie Studio is not available yet. No credits have been charged.')
 def _price():
@@ -41,7 +42,7 @@ async def initialize_schema():
     _schema_ready=True
     await load_assembly_schema()
 async def load_assembly_schema():
-    global _assembly_schema_ready
+    global _assembly_schema_ready,_continuity_schema_ready
     try:
         await database.fetch_one('SELECT movie_id,owner_id,source_fingerprint,state,source_manifest,result_manifest,cancelled FROM movie_assembly_jobs LIMIT 0')
         await database.fetch_one('SELECT movie_id,owner_id,source_fingerprint,chapter_index,manifest FROM movie_assembly_checkpoints LIMIT 0')
@@ -50,6 +51,10 @@ async def load_assembly_schema():
         _assembly_schema_ready=False
     else:
         _assembly_schema_ready=True
+    try:
+        await database.fetch_one('SELECT movie_id,owner_id,scene_index,predecessor_id,asset_id,state FROM movie_scene_references LIMIT 0')
+    except Exception:_continuity_schema_ready=False
+    else:_continuity_schema_ready=True
 async def load_existing_schema():
     global _schema_ready
     try:
@@ -89,7 +94,7 @@ def _snapshot(row,*,include_scene_prompts=True):
             'scene_count':count,'chapter_count':(count+9)//10,**({'scene_prompts':inp['scene_prompts']} if include_scene_prompts else {}),
             'outline_type':inp['outline_type'],'aspect_ratio':inp['aspect_ratio'],'completed_chapters':row['completed_chapters'],
             'completed_scenes':row['completed_scenes'],'reason':row['reason'],
-            'pricing_policy':'Each chapter is reserved and settled through the existing generation wallet. A higher price or insufficient usable balance pauses future chapters. Cancel stops unsubmitted chapters; submitted work settles normally.',
+            'pricing_policy':('The previous scene provides a visual reference for the next scene. Each scene is charged only through the existing generation wallet. A higher price or insufficient usable balance pauses future scenes; cancellation stops unsubmitted scenes.' if inp.get('continuity_strategy')=='previous_scene_frame_v1' else 'Each chapter is reserved and settled through the existing generation wallet. A higher price or insufficient usable balance pauses future chapters. Cancel stops unsubmitted chapters; submitted work settles normally.'),
             **__import__('movie_storage_api').downloadable_snapshot(row)}
 async def _row(conn,user,movie,lock=False):
     return await (await conn.execute('SELECT * FROM movie_studio_movies WHERE id=%s AND user_id=%s'+(' FOR UPDATE' if lock else ''),(movie,user))).fetchone()
@@ -98,14 +103,17 @@ async def _wallet(conn,user):
     return await video_available(conn,user,wallet) if wallet else Decimal('0')
 def _plan(row):
     inp=_unjson(row['input'])
-    plan=build_generation_plan(str(row['user_id']),str(row['id']),row['minutes'],inp['scene_prompts'],[Decimal(row['scene_cap']).quantize(Decimal('.01'))]*(row['minutes']*2),Decimal(row['total_credits']).quantize(Decimal('.01')),inp['aspect_ratio'])
+    plan=build_generation_plan(str(row['user_id']),str(row['id']),row['minutes'],inp['scene_prompts'],[Decimal(row['scene_cap']).quantize(Decimal('.01'))]*(row['minutes']*2),Decimal(row['total_credits']).quantize(Decimal('.01')),inp['aspect_ratio'],continuity_strategy=inp.get('continuity_strategy'))
     if plan.fingerprint!=row['fingerprint']:raise RuntimeError('Movie plan integrity check failed.')
     return plan
 async def create_plan(user,body):
     raw=body.model_dump(mode='json',exclude={'idempotency_key'})
+    if _flag('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED'):
+        if not _continuity_schema_ready:raise ValueError('Movie continuity is unavailable.')
+        raw['continuity_strategy']='previous_scene_frame_v1'
     req_hash=sha256(_json(raw).encode()).hexdigest()
     prompts,kind=outline(body);cap=_price();movie=str(uuid.uuid4());total=cap*len(prompts)
-    plan=build_generation_plan(user,movie,body.minutes,prompts,[cap]*len(prompts),total,body.aspect_ratio)
+    plan=build_generation_plan(user,movie,body.minutes,prompts,[cap]*len(prompts),total,body.aspect_ratio,continuity_strategy=raw.get('continuity_strategy'))
     inp={**raw,'scene_prompts':prompts,'outline_type':kind}
     async with database._pool.connection() as conn:
         async with conn.transaction():
@@ -128,8 +136,10 @@ async def confirm(user,movie,body):
             if row['status'] not in ('draft','paused'):
                 if row['confirm_key']==body.idempotency_key:return _snapshot(row)
                 raise ValueError('Movie already confirmed or closed.')
-            if row['reason'] in ('plan_integrity_failed','chapter_integrity_failed','checkpoint_integrity_failed'):
+            if row['reason'] in ('plan_integrity_failed','chapter_integrity_failed','checkpoint_integrity_failed','continuity_integrity_failed','scene_order_invalid'):
                 raise ValueError('Movie integrity requires internal review. No further work started.')
+            if _unjson(row['input']).get('continuity_strategy')=='previous_scene_frame_v1' and (not _flag('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED') or not _continuity_schema_ready):raise ValueError('Movie continuity is unavailable.')
+            if os.getenv('NENE_ENV','').lower() in ('production','prod') and _unjson(row['input']).get('continuity_strategy')!='previous_scene_frame_v1':raise ValueError('Review a new continuity plan before creating.')
             plan=_plan(row)
             if _price()>row['scene_cap']:raise ValueError('Price changed. A new reviewed plan is required.')
             remaining=row['total_credits']-row['completed_scenes']*row['scene_cap']
@@ -179,6 +189,13 @@ async def advance_one():
             chapter=plan.chapters[ch['chapter_index']]
             if str(ch['story_id'])!=chapter.story_id:
                 await _set(conn,row,'paused','chapter_integrity_failed');return True
+            if _unjson(row['input']).get('continuity_strategy')=='previous_scene_frame_v1':
+                if not _flag('NENE_MOVIE_STUDIO_CONTINUITY_ENABLED') or not _continuity_schema_ready:
+                    await _set(conn,row,'paused','continuity_unavailable');return True
+                from movie_continuity import advance_chapter
+                return await advance_chapter(conn,row,chapter,ch,plan,_price)
+            if os.getenv('NENE_ENV','').lower() in ('production','prod'):
+                await _set(conn,row,'paused','continuity_plan_required');return True
             if ch['status']=='queued':
                 scenes=await (await conn.execute("""SELECT s.scene_index,s.generation_id::text,g.status,g.result->>'object_key' AS object_key
                        FROM story_scenes s LEFT JOIN generations g ON g.id=s.generation_id AND g.user_id=s.user_id
