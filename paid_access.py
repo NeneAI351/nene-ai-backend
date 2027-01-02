@@ -249,6 +249,35 @@ async def jan1_extra_shared_entitlement(conn, user_id, wallet, used_for_video, e
         key=JAN1_EXTRA_SHARED_KEY, amount=Decimal("30"), owners=JAN1_EXTRA_SHARED_OWNERS)
 
 
+# Exact owner-approved January 2 video-editor top-ups. Only matching paired
+# receipts enable these tester credits, with existing scope floors preserved.
+JAN2_SHARED_KEY = "closed-testing:2027-01-02:ai-video-edit-topup"
+JAN2_SHARED_AMOUNTS = {
+    "00f9c3df98fe1d6cfd84a26e9524f1c307bfc04db6e2e78a87a391a9fca3079c": Decimal("142"),
+    "033eb7dc688c05b9559fffe7d03421ee89551eb988419d25e4d54f1f1994ce7b": Decimal("142"),
+    "057d513aef5cef781b1c894a5cdac1cf64c26120cac053522c7a0d452f6e27ad": Decimal("142"),
+    "2366f6e7990247f4ba86dc77ed598d207fdd3325bd9c2cb704c237d1ce476d09": Decimal("142"),
+    "61d182994ebd6e532ad522ec7ffa2beae1db0d9122a6eb034f0d769cfda603f5": Decimal("142"),
+    "6b20a878dcb6091263bba9b109187b0f6c3a7e247fa9f94a8d94531de3ffff06": Decimal("142"),
+    "738a65137b60e0ecebf8d048511310073dbcdbb3e9d94d284eb294f902152558": Decimal("142"),
+    "7de2d26c21bbcf452c48a19f0dc9adeae8fa3d116ccd27802973d6f4ed8aed33": Decimal("142"),
+    "83e32fdc9b0568d1d27168ac542f572095ff90183c16ab1469526bb7dd9ef20b": Decimal("112"),
+    "8a7ff91d56b133883bedd85796bd8645b79b453bde5b05ac6aa607936e48d7e2": Decimal("142"),
+    "b870595db579c97a24f902421d96953c0f6f173027cf396c566e63f69e74a55d": Decimal("142"),
+    "c83d78177d846b3bde225c13f22cff11509a1a0a32cf5a46fa42034f24072d0a": Decimal("142"),
+    "c854f8ffc72dcf6a12205015efdf8be0ea13f1ce76eafa5924156368f0fb58a3": Decimal("119"),
+    "dc49b28388a91b3ff3e86cf39d6b3b04578ce5a18a474cd3546d7a33200a9ffe": Decimal("142"),
+}
+
+
+async def jan2_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used):
+    amount = JAN2_SHARED_AMOUNTS.get(sha256(str(user_id).encode()).hexdigest())
+    if amount is None:
+        return Decimal("0"), (Decimal("0"),)*3
+    return await dec31_shared_entitlement(conn, user_id, wallet, used_for_video, edit_used,
+        key=JAN2_SHARED_KEY, amount=amount, owners=JAN2_SHARED_AMOUNTS)
+
+
 async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edit=False):
     rows = await (await conn.execute("""WITH purchases AS (
         SELECT COALESCE(SUM(l.amount),0) AS purchased FROM credit_ledger l
@@ -521,6 +550,9 @@ async def spendable_balances(conn, user_id: str, wallet: dict, *, include_ai_edi
     extra_offset, extra_floors = await jan1_extra_shared_entitlement(conn,user_id,wallet,used_for_video,edit_used)
     shared_floors = tuple(max(a,b) for a,b in zip(shared_floors,extra_floors))
     shared_offset += extra_offset
+    jan2_offset, jan2_floors = await jan2_shared_entitlement(conn,user_id,wallet,used_for_video,edit_used)
+    shared_floors = tuple(max(a,b) for a,b in zip(shared_floors,jan2_floors))
+    shared_offset += jan2_offset
     net_paid = Decimal(rows[0]['purchased']) - wallet['lifetime_consumed'] - wallet['reserved_credits'] + edit_used + shared_offset
     cap = max(Decimal('0'), wallet['available_credits'] - edit_remaining)
     paid = max(Decimal('0'), min(cap, net_paid + used_for_video))
