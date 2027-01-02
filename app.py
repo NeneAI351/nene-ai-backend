@@ -130,6 +130,10 @@ app.include_router(characters_router)
 app.include_router(stories_router)
 app.include_router(director_router)
 app.include_router(provider_router)
+# Isolated temporary diagnostic; never registered in production.
+if os.getenv("NENE_ENV","").lower()=="staging":
+    from movie_stage_storage_smoke import router as movie_stage_smoke_router
+    app.include_router(movie_stage_smoke_router)
 
 LTX_API_KEY = os.getenv("LTX_API_KEY", "").strip()
 PIXAZO_API_KEY = os.getenv("PIXAZO_API_KEY", "").strip()
