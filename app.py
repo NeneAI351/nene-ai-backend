@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import FastAPI, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from database import (database_configured, start_database, close_database, initialize_schema, get_idempotency as db_get_idempotency, create_idempotency as db_create_idempotency, complete_idempotency as db_complete_idempotency, delete_idempotency as db_delete_idempotency)
@@ -1076,6 +1076,61 @@ async def get_generation_media_url(generation_id: str, request: Request):
         "expires_in": 300,
         "content_type": "video/mp4",
     }
+
+
+# At most two bounded recovery reads per web instance. No generation, credit,
+# retention or storage mutation occurs here. Existing signed links remain primary.
+_media_recovery_slots = asyncio.Semaphore(2)
+
+
+@app.get("/api/generations/{generation_id}/media-recovery")
+async def get_generation_media_recovery(generation_id: str, request: Request):
+    await enforce_rate_limit(request, bucket="generation-media-recovery", limit=4, window_seconds=60)
+    user_id = await get_authenticated_user_id(request)
+    if not database_configured():
+        raise HTTPException(503, "Saved video recovery is temporarily unavailable.")
+    try:
+        parsed_id = str(uuid.UUID(generation_id))
+        owner_id = str(uuid.UUID(user_id))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(404, "Completed media not found.")
+    row = await database.fetch_one(
+        """SELECT result FROM generations
+           WHERE id=%s AND user_id=%s AND status='succeeded'""",
+        (parsed_id, owner_id),
+    )
+    result = row.get("result") if row else None
+    if not isinstance(result, dict) or result.get("object_key") != f"generations/{parsed_id}/video.mp4":
+        raise HTTPException(404, "Completed media not found.")
+    await media_retention.require_available(owner_id, "video", parsed_id)
+    size = result.get("size_bytes")
+    if type(size) is not int or not 12 <= size <= media_storage.RECOVERY_MAX_BYTES:
+        raise HTTPException(413, "This video is too large for alternate playback. Try the normal download.")
+    if _media_recovery_slots.locked():
+        raise HTTPException(503, "Saved video recovery is busy. Please try again.")
+    await _media_recovery_slots.acquire()
+    async def read_saved_video():
+        try:
+            return await asyncio.to_thread(media_storage.recover_video_bytes, result["object_key"], size)
+        finally:
+            _media_recovery_slots.release()
+    # Shield the bounded read so a disconnected client cannot release its slot
+    # while S3 is still reading bytes on a background thread.
+    task = asyncio.create_task(read_saved_video())
+    try:
+        raw = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
+        raise
+    except Exception:
+        logger.warning("Saved video recovery failed for generation %s", parsed_id)
+        raise HTTPException(503, "Saved video recovery could not load the file. Try again without creating a new video.")
+    # Check that the existing retention policy still permits access.
+    await media_retention.require_available(owner_id, "video", parsed_id)
+    return Response(content=raw, media_type="video/mp4", headers={
+        "Cache-Control": "private, no-store", "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @app.get("/api/jobs/{job_id}")
